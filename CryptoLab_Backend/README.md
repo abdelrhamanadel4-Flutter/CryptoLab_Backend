@@ -1,3 +1,14 @@
+---
+title: CryptoLab API
+emoji: 🔐
+colorFrom: indigo
+colorTo: purple
+sdk: docker
+app_port: 7860
+pinned: false
+license: mit
+---
+
 # CryptoLab Backend
 
 FastAPI backend for the CryptoLab educational cryptography platform.
