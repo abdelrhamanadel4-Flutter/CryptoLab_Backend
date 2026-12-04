@@ -10,6 +10,7 @@ app = FastAPI(
         "educational RSA are not suitable for protecting real data."
     ),
     version="1.0.0",
+        telemetry={"tracing": False, "metrics": False, "logs": False},
 )
 
 # Flutter app origins can be restricted here before deployment.
