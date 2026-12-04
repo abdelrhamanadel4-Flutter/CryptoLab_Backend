@@ -17,18 +17,12 @@ class EncryptRequest(BaseModel):
     algorithm: str
     message: str
     key: str = ""
-    p: int | None = None
-    q: int | None = None
-    e: int | None = None
 
 
 class DecryptRequest(BaseModel):
     algorithm: str
     message: str
     key: str = ""
-    p: int | None = None
-    q: int | None = None
-    e: int | None = None
 
 
 class CryptoResponse(BaseModel):
@@ -51,3 +45,25 @@ class DHResponse(BaseModel):
     shared_key_a: int
     shared_key_b: int
     keys_match: bool
+
+
+class EncryptTextRequest(BaseModel):
+    message: str
+    key: str = Field(..., min_length=10, max_length=10, pattern="^[01]+$")
+
+
+class EncryptTextResponse(BaseModel):
+    algorithm: str
+    result: str
+    block_count: int
+
+
+class DecryptTextRequest(BaseModel):
+    message: str
+    key: str = Field(..., min_length=10, max_length=10, pattern="^[01]+$")
+
+
+class DecryptTextResponse(BaseModel):
+    algorithm: str
+    result: str
+    block_count: int

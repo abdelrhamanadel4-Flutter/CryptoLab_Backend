@@ -1,7 +1,7 @@
 from fastapi import APIRouter, HTTPException
 from app.schemas.crypto import (
-    HashRequest, HashResponse, EncryptRequest, DecryptRequest,
-    CryptoResponse, DHRequest, DHResponse
+    HashRequest, HashResponse, EncryptRequest, DecryptRequest, CryptoResponse, DHRequest, DHResponse,
+    EncryptTextRequest, EncryptTextResponse, DecryptTextRequest, DecryptTextResponse
 )
 from app.services import algorithms
 
@@ -82,6 +82,56 @@ def decrypt(request: DecryptRequest):
             }
         raise ValueError("Supported decryption algorithms: S-DES, RSA")
     except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/api/v1/encrypt-text", response_model=EncryptTextResponse, tags=["Text Encryption"])
+def encrypt_text(request: EncryptTextRequest):
+    """Encrypt text using S-DES on 8-bit blocks with a 10-bit key."""
+    try:
+        blocks = []
+        block_count = 0
+        # Process message in 8-bit blocks
+        for i in range(0, len(request.message), 8):
+            block = request.message[i:i+8]
+            # Pad block if less than 8 bits
+            if len(block) < 8:
+                block = block + "0" * (8 - len(block))
+            if len(block) != 8:
+                raise ValueError(f"Block {i//8 + 1} is incomplete after padding")
+            if len(request.key) != 10 or not all(bit in "01" for bit in request.key):
+                raise ValueError("Key must be exactly 10 binary digits")
+            encrypted_block = algorithms.sdes_encrypt(block, request.key)
+            blocks.append(encrypted_block)
+            block_count += 1
+        result = "".join(blocks)
+        return {"algorithm": "S-DES", "result": result, "block_count": block_count}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/api/v1/decrypt-text", response_model=DecryptTextResponse, tags=["Text Decryption"])
+def decrypt_text(request: DecryptTextRequest):
+    """Decrypt text using S-DES on 8-bit blocks with a 10-bit key."""
+    try:
+        blocks = []
+        block_count = 0
+        # Process message in 8-bit blocks (ciphertext should have block_count * 8 bits)
+        for i in range(0, len(request.message), 8):
+            block = request.message[i:i+8]
+            # Pad block if less than 8 bits
+            if len(block) < 8:
+                block = block + "0" * (8 - len(block))
+            if len(block) != 8:
+                raise ValueError(f"Block {i//8 + 1} is incomplete after padding")
+            if len(request.key) != 10 or not all(bit in "01" for bit in request.key):
+                raise ValueError("Key must be exactly 10 binary digits")
+            decrypted_block = algorithms.sdes_decrypt(block, request.key)
+            blocks.append(decrypted_block)
+            block_count += 1
+        result = "".join(blocks)
+        return {"algorithm": "S-DES", "result": result, "block_count": block_count}
+    except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
