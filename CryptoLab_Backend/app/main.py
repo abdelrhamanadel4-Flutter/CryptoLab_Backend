@@ -4,7 +4,11 @@ from app.api.routes import router as api_router
 
 app = FastAPI(
     title="CryptoLab API",
-    description="Educational API for hashing, encryption, decryption, and cryptography simulations.",
+    description=(
+        "Educational API for MD5 hashing, S-DES and RSA operations, RSA key generation, "
+        "and MD5/S-DES/RSA/Diffie-Hellman simulations. MD5 is one-way; S-DES and "
+        "educational RSA are not suitable for protecting real data."
+    ),
     version="1.0.0",
 )
 
