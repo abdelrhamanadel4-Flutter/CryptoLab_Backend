@@ -69,17 +69,17 @@ Health check: `http://127.0.0.1:8000/health`
 | POST | `/api/v1/rsa/keypair` | Real RSA PEM keypair for hybrid file demo |
 | POST | `/api/v1/sdes/keygen` | Generate a random 10-bit S-DES key + K1/K2 |
 | POST | `/api/v1/des/round-keys` | List the 16 DES round keys (PC-1, shifts, PC-2) |
-| POST | `/api/v1/simulate` | Algorithm simulation (MD5/S-DES/RSA/DH) |
+| POST | `/api/v1/simulate` | Algorithm simulation (MD5, S-DES, DES, AES, RSA, Diffie-Hellman, SHA-1, SHA-256, DSS/DSA) |
 | GET/POST | `/api/v1/diffie-hellman/parameters` | Generate/validate DH parameters |
 | POST | `/api/v1/diffie-hellman/keypair` | Generate DH private/public key |
 | POST | `/api/v1/diffie-hellman/shared-secret` | Compute DH shared secret |
 | POST | `/api/v1/diffie-hellman/exchange` | Full DH exchange demo |
-| POST | `/api/v1/des/encrypt` | DES encrypt text |
-| POST | `/api/v1/des/decrypt` | DES decrypt text |
-| POST | `/api/v1/aes/encrypt` | AES encrypt text |
-| POST | `/api/v1/aes/decrypt` | AES decrypt text |
+| POST | `/api/v1/des/encrypt` | DES encrypt text (ECB/CBC) |
+| POST | `/api/v1/des/decrypt` | DES decrypt text (accepts ciphertext+mode+key; IV optional when embedded) |
+| POST | `/api/v1/aes/encrypt` | AES-CBC encrypt text |
+| POST | `/api/v1/aes/decrypt` | AES-CBC decrypt text (accepts ciphertext+key; IV optional when embedded) |
 | POST | `/api/v1/sdes/text-encrypt` | S-DES UTF-8 text encrypt |
-| POST | `/api/v1/sdes/text-decrypt` | S-DES UTF-8 text decrypt |
+| POST | `/api/v1/sdes/text-decrypt` | S-DES UTF-8 text decrypt (requires `ciphertext`, `key`, `original_length`) |
 | POST | `/api/v1/dss/keygen` | DSS key generation (educational) |
 | POST | `/api/v1/dss/sign` | DSS sign |
 | POST | `/api/v1/dss/verify` | DSS verify |
@@ -137,6 +137,16 @@ The response includes final output, per-step status, intermediate outputs, metad
 ## Integrity verification
 
 SHA-256 is computed over original file bytes before encryption and stored in package metadata. Decryption recomputes SHA-256 and rejects tampered/corrupted files.
+
+## Contract notes (text/simulation/file)
+
+- **Simulation (`POST /api/v1/simulate`)**: request uses `algorithm` plus algorithm-specific inputs (`message`, `key`, `prime/base/private_a/private_b`, `p/q/e`, optional `mode/iv`). Response is compatible with the existing Flutter DTO: `{ algorithm, steps: [{title, explanation, input, output}], result: <string>, ... }`. For Diffie-Hellman the legacy top-level fields (`public_a/public_b/shared_key_a/shared_key_b/keys_match`) are preserved and `result` is the shared secret string.
+- **DES text encrypt (`/api/v1/des/encrypt`)**: returns `result.ciphertext` as the canonical CBC/ECB ciphertext hex. For CBC, `result.ciphertext` = `IV + encrypted blocks` (hex); `result.iv` and `result.ciphertext_only` are also returned. Decrypt accepts either the canonical ciphertext (IV embedded) or `ciphertext_only` with a separate `iv` field. The IV is never applied twice.
+- **AES text encrypt (`/api/v1/aes/encrypt`)**: AES-CBC only. `result.ciphertext` = `IV + encrypted blocks` (hex); `result.iv` and `result.ciphertext_only` are also returned. Decrypt accepts either canonical ciphertext or `ciphertext_only` + `iv`.
+- **S-DES text (`/api/v1/encrypt-text`, `/api/v1/decrypt-text`)**: encrypt returns `result` (hex ciphertext), `block_count`, `original_length`, `encoding` (`utf-8`). Decrypt requires `message` (hex ciphertext) and `key`; response returns decrypted UTF-8 text. The lower-level `/api/v1/sdes/text-decrypt` requires `ciphertext`, `key`, and `original_length`.
+- **RSA text**: `/api/v1/encrypt`/`/api/v1/decrypt` use educational integer RSA (`message` is the integer string). Use `/api/v1/keygen` or `/api/v1/rsa/keypair` for keys.
+- **DSS/DH/hashes**: DSS uses `/api/v1/dss/keygen|sign|verify`; DH uses the `/api/v1/diffie-hellman/*` routes; hashes use `/api/v1/hash`, `/api/v1/hash/sha1`, `/api/v1/hash/sha256`, `/api/v1/files/hash`.
+- **Authenticated file mode**: `/api/v1/files/encrypt-authenticated` returns a package + verification metadata (hash/signature over plaintext or ciphertext as selected). `/api/v1/files/decrypt-authenticated` verifies before returning plaintext. Wrong key/IV/corrupted package/signature mismatch returns 4xx with detail.
 
 ## Tests
 

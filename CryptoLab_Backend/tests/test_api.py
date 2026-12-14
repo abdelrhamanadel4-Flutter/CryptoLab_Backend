@@ -12,7 +12,9 @@ def test_health_and_algorithm_catalog():
     assert client.get("/health").json()["status"] == "ok"
     response = client.get("/api/v1/algorithms")
     assert response.status_code == 200
-    assert set(response.json()["simulation"]) == {"MD5", "S-DES", "RSA", "Diffie-Hellman"}
+    assert set(response.json()["simulation"]) == {
+        "MD5", "S-DES", "DES", "AES", "RSA", "Diffie-Hellman", "SHA-1", "SHA-256", "DSS"
+    }
 
 
 def test_hash_and_single_block_endpoints_keep_their_contracts():

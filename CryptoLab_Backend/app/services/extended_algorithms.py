@@ -32,34 +32,99 @@ def _unpad(data, block):
     return data[:-n]
 
 def des_encrypt(data: bytes, key: bytes, mode='CBC'):
-    if len(key)!=8: raise ValueError('DES key must be 8 bytes (16 hex characters).')
-    mode=mode.upper(); padded=_pad(data,8)
-    if mode=='CBC':
-        iv=get_random_bytes(8); cipher=DES.new(key,DES.MODE_CBC,iv); return {'ciphertext':(iv+cipher.encrypt(padded)).hex(),'mode':mode,'iv':iv.hex(),'round_keys':des_round_keys(key)}
-    if mode=='ECB':
-        cipher=DES.new(key,DES.MODE_ECB); return {'ciphertext':cipher.encrypt(padded).hex(),'mode':mode,'iv':None,'round_keys':des_round_keys(key)}
+    if len(key) != 8:
+        raise ValueError('DES key must be 8 bytes (16 hex characters).')
+    mode = str(mode).upper()
+    padded = _pad(data, 8)
+    if mode == 'CBC':
+        iv = get_random_bytes(8)
+        encrypted = DES.new(key, DES.MODE_CBC, iv).encrypt(padded)
+        # Canonical format: ciphertext = IV + encrypted blocks (hex). IV is also returned separately.
+        return {'ciphertext': (iv + encrypted).hex(), 'ciphertext_only': encrypted.hex(), 'mode': mode, 'iv': iv.hex(), 'round_keys': des_round_keys(key)}
+    if mode == 'ECB':
+        encrypted = DES.new(key, DES.MODE_ECB).encrypt(padded)
+        return {'ciphertext': encrypted.hex(), 'ciphertext_only': encrypted.hex(), 'mode': mode, 'iv': None, 'round_keys': des_round_keys(key)}
     raise ValueError('DES mode must be ECB or CBC.')
 
-def des_decrypt(ciphertext_hex, key: bytes, mode='CBC'):
-    raw=bytes.fromhex(ciphertext_hex); mode=mode.upper()
-    if mode=='CBC':
-        if len(raw)<16 or len(raw)%8: raise ValueError('Invalid DES-CBC ciphertext.')
-        iv, encrypted=raw[:8],raw[8:]; plain=DES.new(key,DES.MODE_CBC,iv).decrypt(encrypted)
-    elif mode=='ECB':
-        if not raw or len(raw)%8: raise ValueError('Invalid DES-ECB ciphertext.')
-        plain=DES.new(key,DES.MODE_ECB).decrypt(raw)
-    else: raise ValueError('DES mode must be ECB or CBC.')
-    return _unpad(plain,8)
+def des_decrypt(ciphertext_hex, key: bytes, mode='CBC', iv_hex=None):
+    if len(key) != 8:
+        raise ValueError('DES key must be 8 bytes (16 hex characters).')
+    try:
+        raw = bytes.fromhex(str(ciphertext_hex).strip())
+    except ValueError as exc:
+        raise ValueError('Ciphertext must be valid hexadecimal.') from exc
+    mode = str(mode).upper()
+    iv = None
+    if iv_hex:
+        try:
+            iv = bytes.fromhex(str(iv_hex).strip())
+        except ValueError as exc:
+            raise ValueError('IV must be valid hexadecimal.') from exc
+
+    if mode == 'CBC':
+        if iv is not None:
+            if len(iv) != 8:
+                raise ValueError('DES-CBC IV must be 8 bytes (16 hex chars).')
+            # Accept either ciphertext-only + iv, or full ciphertext that already includes iv prefix.
+            if len(raw) >= 16 and len(raw) % 8 == 0 and raw[:8] == iv:
+                encrypted = raw[8:]
+            else:
+                encrypted = raw
+        else:
+            if len(raw) < 16 or len(raw) % 8 != 0:
+                raise ValueError('Invalid DES-CBC ciphertext.')
+            iv, encrypted = raw[:8], raw[8:]
+        if len(encrypted) == 0 or len(encrypted) % 8 != 0:
+            raise ValueError('Invalid DES-CBC ciphertext length.')
+        plain = DES.new(key, DES.MODE_CBC, iv).decrypt(encrypted)
+    elif mode == 'ECB':
+        if not raw or len(raw) % 8 != 0:
+            raise ValueError('Invalid DES-ECB ciphertext.')
+        plain = DES.new(key, DES.MODE_ECB).decrypt(raw)
+    else:
+        raise ValueError('DES mode must be ECB or CBC.')
+    try:
+        return _unpad(plain, 8)
+    except ValueError as exc:
+        raise ValueError('Invalid padding or wrong key/mode/IV.') from exc
 
 def aes_encrypt(data: bytes, key: bytes):
-    if len(key) not in (16,24,32): raise ValueError('AES key must be 16, 24, or 32 bytes.')
-    iv=get_random_bytes(16); encrypted=AES.new(key,AES.MODE_CBC,iv).encrypt(_pad(data,16))
-    return {'ciphertext':(iv+encrypted).hex(),'iv':iv.hex()}
+    if len(key) not in (16, 24, 32):
+        raise ValueError('AES key must be 16, 24, or 32 bytes.')
+    iv = get_random_bytes(16)
+    encrypted = AES.new(key, AES.MODE_CBC, iv).encrypt(_pad(data, 16))
+    # Canonical format: ciphertext = IV + encrypted blocks (hex). IV is also returned separately.
+    return {'ciphertext': (iv + encrypted).hex(), 'ciphertext_only': encrypted.hex(), 'iv': iv.hex(), 'mode': 'CBC', 'key_size': len(key) * 8}
 
-def aes_decrypt(ciphertext_hex, key: bytes):
-    raw=bytes.fromhex(ciphertext_hex)
-    if len(raw)<32 or len(raw)%16: raise ValueError('Invalid AES ciphertext.')
-    return _unpad(AES.new(key,AES.MODE_CBC,raw[:16]).decrypt(raw[16:]),16)
+def aes_decrypt(ciphertext_hex, key: bytes, iv_hex=None):
+    if len(key) not in (16, 24, 32):
+        raise ValueError('AES key must be 16, 24, or 32 bytes.')
+    try:
+        raw = bytes.fromhex(str(ciphertext_hex).strip())
+    except ValueError as exc:
+        raise ValueError('Ciphertext must be valid hexadecimal.') from exc
+    iv = None
+    if iv_hex:
+        try:
+            iv = bytes.fromhex(str(iv_hex).strip())
+        except ValueError as exc:
+            raise ValueError('IV must be valid hexadecimal.') from exc
+        if len(iv) != 16:
+            raise ValueError('AES-CBC IV must be 16 bytes (32 hex chars).')
+        if len(raw) >= 32 and len(raw) % 16 == 0 and raw[:16] == iv:
+            encrypted = raw[16:]
+        else:
+            encrypted = raw
+    else:
+        if len(raw) < 32 or len(raw) % 16 != 0:
+            raise ValueError('Invalid AES ciphertext.')
+        iv, encrypted = raw[:16], raw[16:]
+    if len(encrypted) == 0 or len(encrypted) % 16 != 0:
+        raise ValueError('Invalid AES ciphertext length.')
+    try:
+        return _unpad(AES.new(key, AES.MODE_CBC, iv).decrypt(encrypted), 16)
+    except ValueError as exc:
+        raise ValueError('Invalid padding or wrong key/IV.') from exc
 
 def sha256(data: bytes): return hashlib.sha256(data).hexdigest()
 

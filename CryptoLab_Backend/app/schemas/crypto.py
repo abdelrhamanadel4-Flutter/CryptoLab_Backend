@@ -27,6 +27,11 @@ class HashResponse(BaseModel):
 
 
 class EncryptRequest(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"examples": [
+        {"algorithm": "sdes", "message": "10100010", "key": "1010000010"},
+        {"algorithm": "rsa", "message": "65", "p": 53, "q": 59, "e": 3}
+    ]})
+
     algorithm: str
     message: str
     key: str = ""
@@ -36,6 +41,11 @@ class EncryptRequest(BaseModel):
 
 
 class DecryptRequest(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"examples": [
+        {"algorithm": "sdes", "message": "01100011", "key": "1010000010"},
+        {"algorithm": "rsa", "message": "2576", "p": 53, "q": 59, "e": 3}
+    ]})
+
     algorithm: str
     message: str
     key: str = ""
@@ -80,6 +90,8 @@ class SimulationRequest(BaseModel):
     p: StrictInt | None = Field(default=None, gt=1, le=1_000_000)
     q: StrictInt | None = Field(default=None, gt=1, le=1_000_000)
     e: StrictInt | None = Field(default=None, gt=1, le=1_000_000_000_000)
+    mode: str | None = Field(default=None, strict=True, max_length=16)
+    iv: str | None = Field(default=None, strict=True, max_length=128)
 
     @model_validator(mode="after")
     def rsa_parameters_are_paired(self):
@@ -179,21 +191,25 @@ class EncryptTextRequest(BaseModel):
 
 class EncryptTextResponse(BaseModel):
     model_config = ConfigDict(json_schema_extra={"examples": [
-        {"algorithm": "s-des", "result": "8ef8728e", "block_count": 4}
+        {"algorithm": "s-des", "result": "8ef8728e", "block_count": 4, "original_length": 4, "encoding": "utf-8"}
     ]})
 
     algorithm: str
     result: str
     block_count: int
+    original_length: int | None = None
+    encoding: str | None = None
 
 
 class DecryptTextRequest(BaseModel):
     model_config = ConfigDict(json_schema_extra={"examples": [
-        {"message": "8ef8728e", "key": "1010000010"}
+        {"message": "8ef8728e", "key": "1010000010", "original_length": 4, "encoding": "utf-8"}
     ]})
 
     message: str = Field(..., strict=True, min_length=1, max_length=131072)
     key: str = Field(..., strict=True, min_length=10, max_length=10, pattern="^[01]{10}$")
+    original_length: int | None = Field(default=None, ge=0)
+    encoding: str | None = Field(default="utf-8", max_length=32)
 
 
 class DecryptTextResponse(BaseModel):
@@ -206,17 +222,38 @@ class DecryptTextResponse(BaseModel):
     block_count: int
 
 
-class KeygenRequest(BaseModel):
-    p: int | None = None
-    q: int | None = None
-    e: int | None = None
+class RSAKeygenRequest(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"examples": [
+        {"algorithm": "rsa", "p": 53, "q": 59, "e": 3},
+        {"algorithm": "rsa"}
+    ]})
+
+    algorithm: str = "rsa"
+    p: int | None = Field(default=None, gt=1)
+    q: int | None = Field(default=None, gt=1)
+    e: int | None = Field(default=None, gt=1)
+
+    @model_validator(mode="after")
+    def validate_params(self):
+        if (self.p is None) != (self.q is None):
+            raise ValueError("Provide both p and q, or omit both.")
+        return self
 
 
-class KeygenResponse(BaseModel):
+class RSAKeygenResponse(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"examples": [
+        {"algorithm": "rsa", "public_key": {"e": 3, "n": 3127}, "private_key": {"d": 2011, "n": 3127}, "parameters": {"p": 53, "q": 59, "phi": 3016}}
+    ]})
+
     algorithm: str
     public_key: dict
     private_key: dict
     parameters: dict
+
+
+# Backward-compatible aliases
+KeygenRequest = RSAKeygenRequest
+KeygenResponse = RSAKeygenResponse
 
 
 # -------------------- Diffie-Hellman --------------------
