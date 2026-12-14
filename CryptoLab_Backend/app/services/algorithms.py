@@ -1,7 +1,9 @@
 import math
+import secrets
 
 
 # -------------------- MD5 (implemented from scratch) --------------------
+
 
 _SHIFT_AMOUNTS = [
     7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
@@ -60,7 +62,39 @@ def md5(message: str) -> str:
     ).hex()
 
 
+def md5_steps(message: str):
+    """Return a list of step descriptions and the final digest for MD5."""
+    data = bytearray(message.encode("utf-8"))
+    original_length = len(data) * 8
+    padded = bytearray(data + bytes([0x80]))
+    while (len(padded) * 8) % 512 != 448:
+        padded.append(0)
+    padded += original_length.to_bytes(8, "little")
+
+    a0, b0, c0, d0 = 0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476
+    steps = []
+
+    for start in range(0, len(padded), 64):
+        block = padded[start:start + 64]
+        words = [int.from_bytes(padded[i:i + 4], "little") for i in range(start, min(start + 64, len(padded)), 4)]
+        steps.append({
+            "title": "Process block",
+            "explanation": "Block of 64 bytes starting at bit " + str(start) + " is divided into sixteen 32-bit words.",
+            "input": "bits " + str(start) + "-" + str(start+511),
+            "output": ""
+        })
+    digest = md5(message)
+    steps.append({
+        "title": "Output digest",
+        "explanation": "The four state words are written in little-endian order, producing 16 bytes, printed as 32 hex characters.",
+        "input": "",
+        "output": digest
+    })
+    return {"steps": steps, "result": digest}
+
+
 # -------------------- S-DES (same educational tables as user's code) --------------------
+
 
 def _permute(bits, pattern):
     return "".join(bits[i - 1] for i in pattern)
@@ -127,7 +161,56 @@ def sdes_decrypt(ciphertext, key):
     return _permute(bits, [4,1,3,5,7,2,8,6])
 
 
+def sdes_steps(plaintext: str, key: str):
+    """Return step descriptions and the ciphertext for S-DES encryption."""
+    if len(plaintext) != 8 or any(bit not in "01" for bit in plaintext):
+        raise ValueError("S-DES message must contain exactly 8 binary digits.")
+    if len(key) != 10 or any(bit not in "01" for bit in key):
+        raise ValueError("S-DES key must contain exactly 10 binary digits.")
+    k1, k2 = _sdes_keys(key)
+    # Step 1: Generate round keys K1, K2
+    # (Implementation details omitted for brevity; see _sdes_keys)
+    # Step 2: Initial permutation IP
+    ip = _permute(plaintext, [2,6,3,1,4,8,5,7])
+    # Step 3: First F-K round with K1
+    fk1 = _sdes_fk(ip, k1)
+    # Step 4: Swap halves
+    swapped = fk1[4:] + fk1[:4]
+    # Step 5: Second F-K round with K2
+    fk2 = _sdes_fk(swapped, k2)
+    # Step 6: Final permutation IP^{-1}
+    ciphertext = _permute(fk2, [4,1,3,5,7,2,8,6])
+    steps = [
+        {"title": "Generate round keys K1, K2",
+         "explanation": "Apply P10 to the 10-bit key, split into two 5-bit halves, rotate each left by one, then apply P8 to get K1. Rotate twice more and apply P8 again to get K2.",
+         "input": "plaintext=" + plaintext + ", key=" + key,
+         "output": "K1=" + k1 + ", K2=" + k2},
+        {"title": "Initial permutation IP",
+         "explanation": "The 8 plaintext bits are reordered by IP.",
+         "input": "plaintext=" + plaintext,
+         "output": "ip=" + ip},
+        {"title": "First F-K round",
+         "explanation": "The right half is expanded by E/P, XORed with K1, split into two 4-bit values, passed through S-boxes S0 and S1, combined by P4, then XORed with the left half.",
+         "input": "ip=" + ip + ", subkey=" + k1,
+         "output": "after_FK1=" + fk1},
+        {"title": "Swap halves",
+         "explanation": "The left and right halves are swapped so the second round operates on the other half.",
+         "input": "",
+         "output": "swapped=" + swapped},
+        {"title": "Second F-K round",
+         "explanation": "The same structure is repeated with K2. Two rounds are enough to demonstrate diffusion, but far too few for real security.",
+         "input": "subkey=" + k2 + ", swapped=" + swapped,
+         "output": "after_FK2=" + fk2},
+        {"title": "Final permutation IP^{-1}",
+         "explanation": "IP^{-1} reverses the initial permutation. The result is the 8-bit ciphertext.",
+         "input": "",
+         "output": "ciphertext=" + ciphertext},
+    ]
+    return {"steps": steps, "result": ciphertext}
+
+
 # -------------------- RSA (educational integer version) --------------------
+
 
 def _is_prime(number):
     if number < 2:
@@ -156,15 +239,70 @@ def rsa_keys(p=53, q=59, e=3):
     return {"e": e, "n": n}, {"d": d, "n": n}
 
 
-def rsa_encrypt(message, public_key):
-    return pow(message, public_key["e"], public_key["n"])
+def rsa_keygen(p: int | None = None, q: int | None = None, e: int | None = None):
+    """Generate RSA key pair with optional parameters; returns public, private, and parameters dict."""
+    p = p if p is not None else 53
+    q = q if q is not None else 59
+    e = e if e is not None else 3
+    if not _is_prime(p) or not _is_prime(q) or p == q:
+        raise ValueError("P and Q must be two different prime numbers.")
+    if e <= 1 or e >= (p - 1) * (q - 1) or math.gcd(e, (p - 1) * (q - 1)) != 1:
+        raise ValueError("E must be greater than 1, smaller than phi, and coprime with phi.")
+    n = p * q
+    phi = (p - 1) * (q - 1)
+    d = _mod_inverse(e, phi)
+    public_key = {"e": e, "n": n}
+    private_key = {"d": d, "n": n}
+    parameters = {"p": p, "q": q, "phi": phi}
+    return public_key, private_key, parameters
 
 
-def rsa_decrypt(ciphertext, private_key):
-    return pow(ciphertext, private_key["d"], private_key["n"])
+def rsa_encrypt_number(message_num, public_key):
+    return pow(message_num, public_key["e"], public_key["n"])
+
+
+def rsa_decrypt_number(ciphertext_num, private_key):
+    return pow(ciphertext_num, private_key["d"], private_key["n"])
+
+
+def rsa_steps(message_num: int = 42, p: int | None = None, q: int | None = None, e: int | None = None):
+    """Return step descriptions and the RSA result for given message number."""
+    pub, private, params = rsa_keygen(p or 53, q or 59, e or 3)
+    pub_e, pub_n = pub["e"], pub["n"]
+    priv_d, priv_n = private["d"], private["n"]
+    cipher = rsa_encrypt_number(message_num, pub)
+    plain = rsa_decrypt_number(cipher, private)
+    steps = [
+        {"title": "Select primes P and Q",
+         "explanation": "P = " + str(params['p']) + ", Q = " + str(params['q']) + ". These must be distinct primes for security.",
+         "input": "p=" + str(params['p']) + ", q=" + str(params['q']),
+         "output": "n = P*Q = " + str(params['p'] * params['q'])},
+        {"title": "Compute phi(n) = (P-1)(Q-1)",
+         "explanation": "phi(n) is used to find the public exponent e and private exponent d.",
+         "input": "p=" + str(params['p']) + ", q=" + str(params['q']),
+         "output": "phi(n) = " + str(params['phi'])},
+        {"title": "Choose public exponent E",
+         "explanation": "E must be >1, <phi(n), and coprime with phi(n). Default E=3 for small primes.",
+         "input": "e=" + str(e),
+         "output": "e is coprime with phi(n) = " + str(math.gcd(e, params['phi']) == 1)},
+        {"title": "Compute private exponent D",
+         "explanation": "D is the modular inverse of E modulo phi(n): E*D ≡ 1 (mod phi).",
+         "input": "",
+         "output": "d = " + str(priv_d)},
+        {"title": "Encrypt message M",
+         "explanation": "For demo, M = " + str(message_num) + ". Ciphertext C = M^E mod n.",
+         "input": "M = " + str(message_num),
+         "output": "C = " + str(cipher)},
+        {"title": "Decrypt ciphertext C",
+         "explanation": "Recover message M = C^D mod n.",
+         "input": "C = " + str(cipher),
+         "output": "M = " + str(plain)},
+    ]
+    return {"steps": steps, "result": {"ciphertext": cipher, "plaintext": plain, "public_key": pub, "private_key": private}}
 
 
 # -------------------- Diffie-Hellman (key exchange simulation) --------------------
+
 
 def diffie_hellman(prime=23, base=5, private_a=6, private_b=15):
     if not _is_prime(prime):
@@ -173,12 +311,10 @@ def diffie_hellman(prime=23, base=5, private_a=6, private_b=15):
         raise ValueError("The base must be between 2 and prime - 1.")
     if private_a <= 0 or private_b <= 0:
         raise ValueError("Private values must be positive integers.")
-
     public_a = pow(base, private_a, prime)
     public_b = pow(base, private_b, prime)
     shared_a = pow(public_b, private_a, prime)
     shared_b = pow(public_a, private_b, prime)
-
     return {
         "public_a": public_a,
         "public_b": public_b,
@@ -186,3 +322,150 @@ def diffie_hellman(prime=23, base=5, private_a=6, private_b=15):
         "shared_key_b": shared_b,
         "keys_match": shared_a == shared_b
     }
+
+
+def dh_steps(prime: int = 23, base: int = 5, private_a: int = 6, private_b: int = 15):
+    """Return step descriptions and the DH result for given parameters."""
+    if not _is_prime(prime):
+        raise ValueError("The modulus must be a prime number.")
+    if not 1 < base < prime:
+        raise ValueError("The base must be between 2 and prime - 1.")
+    if private_a <= 0 or private_b <= 0:
+        raise ValueError("Private values must be positive integers.")
+    public_a = pow(base, private_a, prime)
+    public_b = pow(base, private_b, prime)
+    shared_a = pow(public_b, private_a, prime)
+    shared_b = pow(public_a, private_b, prime)
+    steps = [
+        {"title": "Agree on public parameters",
+         "explanation": "Prime p = " + str(prime) + ", base g = " + str(base) + " (1 < g < p).",
+         "input": "p=" + str(prime) + ", g=" + str(base),
+         "output": ""},
+        {"title": "Alice computes her public value",
+         "explanation": "Alice keeps private_a = " + str(private_a) + " secret and computes A = g^a mod p = " + str(public_a) + ".",
+         "input": "a=" + str(private_a) + ", g=" + str(base) + ", p=" + str(prime),
+         "output": "A = " + str(public_a)},
+        {"title": "Bob computes his public value",
+         "explanation": "Bob keeps private_b = " + str(private_b) + " secret and computes B = g^b mod p = " + str(public_b) + ".",
+         "input": "b=" + str(private_b) + ", g=" + str(base) + ", p=" + str(prime),
+         "output": "B = " + str(public_b)},
+        {"title": "Each derives the shared key",
+         "explanation": "Alice computes K = B^a mod p = " + str(shared_a) + ". Bob computes K = A^b mod p = " + str(shared_b) + ". The eavesdropper sees p, g, A and B but not a or b.",
+         "input": "",
+         "output": "sharedKeyA=" + str(shared_a) + ", sharedKeyB=" + str(shared_b) + ", match=" + str(shared_a == shared_b)},
+    ]
+    return {"steps": steps, "result": {"public_a": public_a, "public_b": public_b, "shared_key_a": shared_a, "shared_key_b": shared_b, "keys_match": shared_a == shared_b}}
+
+
+# -------------------- Text-safe S-DES helpers --------------------
+def sdes_encrypt_text(text: str, key: str):
+    raw=text.encode('utf-8')
+    pad_len=(-len(raw)) % 1  # S-DES operates on individual 8-bit bytes
+    bits=''.join(f'{byte:08b}' for byte in raw)
+    encrypted=''.join(sdes_encrypt(bits[i:i+8],key) for i in range(0,len(bits),8))
+    return {'ciphertext':encrypted,'original_length':len(raw),'encoding':'utf-8'}
+
+def sdes_decrypt_text(ciphertext: str, key: str, original_length: int):
+    if len(ciphertext)%8: raise ValueError('S-DES ciphertext length must be a multiple of 8 bits.')
+    bits=''.join(sdes_decrypt(ciphertext[i:i+8],key) for i in range(0,len(ciphertext),8))
+    raw=bytes(int(bits[i:i+8],2) for i in range(0,len(bits),8))
+    if original_length<0 or original_length>len(raw): raise ValueError('Invalid original_length metadata.')
+    return raw[:original_length].decode('utf-8')
+
+
+def generate_dh_parameters(prime: int | None = None, base: int | None = None):
+    """Generate/validate DH parameters. Small primes are for classroom demonstration only."""
+    if prime is None:
+        primes = [101, 103, 107, 109, 127, 131, 137, 139, 149, 151, 163, 167, 173, 179, 181, 191]
+        prime = secrets.choice(primes)
+    if not _is_prime(int(prime)):
+        raise ValueError("The modulus must be a prime number.")
+    prime = int(prime)
+    if base is None:
+        base = secrets.randbelow(prime - 3) + 2
+    base = int(base)
+    if not 1 < base < prime:
+        raise ValueError("The base must be between 2 and prime - 1.")
+    return {"prime": prime, "base": base}
+
+
+def generate_dh_private_key(prime: int) -> int:
+    """Generate a random private key for DH. Private key must be in [2, prime-2]."""
+    if not _is_prime(int(prime)):
+        raise ValueError("The modulus must be a prime number.")
+    prime = int(prime)
+    if prime <= 5:
+        raise ValueError("Prime must be large enough for DH demonstration.")
+    # Educational random private key; not cryptographically secure for production.
+    return secrets.randbelow(prime - 3) + 2
+
+
+def generate_dh_public_key(base: int, private_key: int, prime: int) -> int:
+    if not _is_prime(int(prime)):
+        raise ValueError("The modulus must be a prime number.")
+    prime = int(prime)
+    base = int(base)
+    private_key = int(private_key)
+    if not 1 < base < prime:
+        raise ValueError("The base must be between 2 and prime - 1.")
+    if private_key <= 1 or private_key >= prime - 1:
+        raise ValueError("Private key must be between 2 and prime - 2.")
+    public = pow(base, private_key, prime)
+    if public <= 1 or public >= prime:
+        raise ValueError("Invalid DH parameters produced a degenerate public key. Choose a different base/private key.")
+    return public
+
+
+def compute_dh_shared_secret(other_public: int, private_key: int, prime: int) -> int:
+    if not _is_prime(int(prime)):
+        raise ValueError("The modulus must be a prime number.")
+    prime = int(prime)
+    other_public = int(other_public)
+    private_key = int(private_key)
+    if other_public <= 1 or other_public >= prime:
+        raise ValueError("Public key must be between 2 and prime - 1.")
+    if private_key <= 0 or private_key >= prime:
+        raise ValueError("Private key must be between 1 and prime - 1.")
+    return pow(other_public, private_key, prime)
+
+
+def dh_full_exchange(prime: int | None = None, base: int | None = None):
+    """Run a complete DH exchange with independently generated private keys."""
+    params = generate_dh_parameters(prime, base)
+    p, g = params["prime"], params["base"]
+
+    def _gen_keypair():
+        for _ in range(100):
+            priv = generate_dh_private_key(p)
+            pub = pow(g, priv, p)
+            if 1 < pub < p - 1:
+                return priv, pub
+        raise ValueError("Could not generate a non-degenerate DH keypair for the given parameters.")
+
+    private_a, public_a = _gen_keypair()
+    private_b, public_b = _gen_keypair()
+    # Ensure demonstration shows two independent keys (extremely unlikely to collide).
+    attempts = 0
+    while private_b == private_a and attempts < 20:
+        private_b, public_b = _gen_keypair()
+        attempts += 1
+
+    shared_a = compute_dh_shared_secret(public_b, private_a, p)
+    shared_b = compute_dh_shared_secret(public_a, private_b, p)
+    return {
+        "prime": p,
+        "base": g,
+        "private_a": private_a,
+        "private_b": private_b,
+        "public_a": public_a,
+        "public_b": public_b,
+        "shared_key_a": shared_a,
+        "shared_key_b": shared_b,
+        "keys_match": shared_a == shared_b,
+        "note": "Small demonstration parameters are for education only and are not secure for production."
+    }
+
+
+# Backward-compatible names used by the existing test suite and API.
+rsa_encrypt = rsa_encrypt_number
+rsa_decrypt = rsa_decrypt_number

@@ -1,4 +1,4 @@
----
+﻿---
 title: CryptoLab API
 emoji: 🔐
 colorFrom: indigo
@@ -15,148 +15,134 @@ FastAPI backend for the CryptoLab educational cryptography platform.
 
 ## What is included
 
-- MD5 hashing implemented from scratch (no `hashlib`).
-- S-DES encryption/decryption using the same educational tables and flow from the supplied code.
-- RSA key generation and integer encryption/decryption.
-- Diffie-Hellman shared-key simulation.
+- **MD5** hashing implemented from scratch (educational).
+- **SHA-1** hashing (educational implementation).
+- **SHA-256** hashing (standard library, used for integrity).
+- **S-DES** encryption/decryption (educational 8-bit block cipher).
+- **DES** encryption/decryption (ECB/CBC) for text and files.
+- **AES** encryption/decryption (CBC) for text/pipeline.
+- **RSA** educational key generation and integer encryption/decryption.
+- **RSA-OAEP + DES-CBC hybrid** file encryption.
+- **Diffie-Hellman** parameter generation, independent keypair generation, shared-secret computation, and full exchange demo.
+- **DSS** (educational small-parameter DSA-style) signing/verification.
+- **Pipeline engine** for chaining supported operations.
+- **File encryption/decryption** with SHA-256 integrity verification and downloadable files.
 - REST JSON endpoints and automatic Swagger documentation.
 
-Firebase Authentication, Firestore, chat, forum, quizzes, and scores remain separate Firebase responsibilities as agreed. This API currently focuses on algorithm execution.
+> Educational project only. Small demo parameters/algorithms (MD5, S-DES, educational RSA/DSS) are **not secure for production**.
 
-## 1. Requirements
+## Requirements
 
 - Python 3.10+
 - pip
 
-## 2. Run locally
-
-Open a terminal inside this folder:
+## Install & run
 
 ```bash
 python -m venv .venv
-```
-
-Windows:
-
-```bash
+# Windows
 .venv\Scripts\activate
-```
+# macOS/Linux
+# source .venv/bin/activate
 
-macOS/Linux:
-
-```bash
-source .venv/bin/activate
-```
-
-Install dependencies:
-
-```bash
 pip install -r requirements.txt
-```
-
-Start the server:
-
-```bash
 uvicorn app.main:app --reload
 ```
 
-Open Swagger:
+Open Swagger: `http://127.0.0.1:8000/docs`  
+Health check: `http://127.0.0.1:8000/health`
 
-`http://127.0.0.1:8000/docs`
-
-Health check:
-
-`http://127.0.0.1:8000/health`
-
-## 3. Endpoints
+## Main endpoints
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| GET | `/health` | Check that the API is running |
-| GET | `/api/v1/algorithms` | List available algorithms |
-| POST | `/api/v1/hash` | Calculate MD5 |
-| POST | `/api/v1/encrypt` | Encrypt using S-DES or RSA |
-| POST | `/api/v1/decrypt` | Decrypt using S-DES or RSA |
-| POST | `/api/v1/simulate` | Simulate Diffie-Hellman key exchange |
+| GET | `/health` | Health check |
+| GET | `/api/v1/algorithms` | List supported algorithms |
+| POST | `/api/v1/hash` | MD5 hash |
+| POST | `/api/v1/hash/sha1` | SHA-1 hash |
+| POST | `/api/v1/hash/sha256` | SHA-256 hash |
+| POST | `/api/v1/encrypt` | Encrypt (S-DES / RSA) |
+| POST | `/api/v1/decrypt` | Decrypt (S-DES / RSA) |
+| POST | `/api/v1/encrypt-text` | S-DES text encryption (8-bit blocks) |
+| POST | `/api/v1/decrypt-text` | S-DES text decryption |
+| POST | `/api/v1/keygen` | Educational RSA key generation |
+| POST | `/api/v1/rsa/keypair` | Real RSA PEM keypair for hybrid file demo |
+| POST | `/api/v1/simulate` | Algorithm simulation (MD5/S-DES/RSA/DH) |
+| GET/POST | `/api/v1/diffie-hellman/parameters` | Generate/validate DH parameters |
+| POST | `/api/v1/diffie-hellman/keypair` | Generate DH private/public key |
+| POST | `/api/v1/diffie-hellman/shared-secret` | Compute DH shared secret |
+| POST | `/api/v1/diffie-hellman/exchange` | Full DH exchange demo |
+| POST | `/api/v1/des/encrypt` | DES encrypt text |
+| POST | `/api/v1/des/decrypt` | DES decrypt text |
+| POST | `/api/v1/aes/encrypt` | AES encrypt text |
+| POST | `/api/v1/aes/decrypt` | AES decrypt text |
+| POST | `/api/v1/sdes/text-encrypt` | S-DES UTF-8 text encrypt |
+| POST | `/api/v1/sdes/text-decrypt` | S-DES UTF-8 text decrypt |
+| POST | `/api/v1/dss/keygen` | DSS key generation (educational) |
+| POST | `/api/v1/dss/sign` | DSS sign |
+| POST | `/api/v1/dss/verify` | DSS verify |
+| POST | `/api/v1/pipeline/run` | Run algorithm pipeline |
+| POST | `/api/v1/files/des/encrypt` | Encrypt file (DES), downloadable package |
+| POST | `/api/v1/files/des/decrypt` | Decrypt DES file package |
+| POST | `/api/v1/files/hybrid/encrypt` | Hybrid RSA+DES file encrypt |
+| POST | `/api/v1/files/hybrid/decrypt` | Hybrid RSA+DES file decrypt |
 
-### MD5 request
+## Diffie-Hellman
 
-```json
-{
-  "algorithm": "md5",
-  "message": "abc"
-}
-```
+DH is a key-exchange algorithm (not message encryption). The API supports:
+- parameter generation (`p`, `g`)
+- independent random private key generation per user
+- public key computation: `A = g^a mod p`, `B = g^b mod p`
+- shared secret computation: `s = B^a mod p = A^b mod p`
+- full exchange demo that verifies both secrets match
 
-### S-DES encryption request
+Small demo primes are for education only.
 
-```json
-{
-  "algorithm": "sdes",
-  "message": "10100010",
-  "key": "1010000010"
-}
-```
+## Pipeline
 
-### S-DES decryption request
-
-```json
-{
-  "algorithm": "sdes",
-  "message": "01100011",
-  "key": "1010000010"
-}
-```
-
-### RSA encryption request
-
-RSA here is the educational integer version from the example. With P=53, Q=59, E=3, N=3127. The message must be an integer from 0 to 3126.
-
-```json
-{
-  "algorithm": "rsa",
-  "message": "65",
-  "p": 53,
-  "q": 59,
-  "e": 3
-}
-```
-
-Use the same P, Q, and E values for the matching decrypt request.
-
-### Diffie-Hellman simulation request
+`POST /api/v1/pipeline/run`
 
 ```json
 {
-  "prime": 23,
-  "base": 5,
-  "private_a": 6,
-  "private_b": 15
+  "message": "hello",
+  "steps": [
+    {"algorithm": "DES", "operation": "encrypt", "key": "133457799BBCDFF1", "mode": "CBC"},
+    {"algorithm": "SHA-1", "operation": "hash"}
+  ]
 }
 ```
 
-Diffie-Hellman is key exchange, not message encryption. It returns both public values and both calculated shared keys.
+Supported pipeline algorithms: `SDES`, `DES`, `AES`, `MD5`, `SHA-1`, `SHA-256`, `RSA`, `DSS`, `Diffie-Hellman` (context step).
+The response includes final output, per-step status, intermediate outputs, metadata, and errors (no silent skips).
 
-## 4. Example results
+## File encryption
 
-- S-DES: plaintext `10100010`, key `1010000010` -> ciphertext `01100011`.
-- MD5: `abc` -> `900150983cd24fb0d6963f7d28e17f72`.
-- Diffie-Hellman default values -> public A `8`, public B `19`, shared key `2` on both sides.
+### DES file
+- Encrypt: upload file + `key` (16 hex chars) + `mode` (`CBC`/`ECB`) to `/api/v1/files/des/encrypt`.
+- Returns a downloadable JSON package containing ciphertext, IV/mode, original filename, size, SHA-256.
+- Decrypt: upload package + `key` to `/api/v1/files/des/decrypt`. Returns original file download after integrity verification.
 
-## 5. Important notes
+### Hybrid RSA+DES file
+- Encrypt: upload file to `/api/v1/files/hybrid/encrypt` (optionally provide `public_key_pem`).
+- Server generates random DES session key, encrypts file with DES-CBC, encrypts DES key with RSA-OAEP.
+- Package contains encrypted data, encrypted DES key, IV, filename, SHA-256. **RSA private key is never stored inside the package**.
+- If no public key is supplied, a demo RSA keypair is generated and the private key is returned separately in the response (not inside `package`).
+- Decrypt: upload package + `private_key_pem` form field to `/api/v1/files/hybrid/decrypt`.
 
-- This is an educational project, not production-grade cryptography.
-- MD5 is not suitable for password storage or security-sensitive integrity protection.
-- The supplied S-DES S-boxes are retained exactly as in the earlier exercise; this is an educational variant, not necessarily textbook-standard S-DES.
-- The RSA implementation encrypts one integer at a time and does not use secure padding. Do not use it to protect real data.
-- For production deployment, enable Firebase ID-token verification, restrict CORS to the Flutter app's trusted origins, and use established cryptographic libraries for real security.
+## Integrity verification
 
-## 6. Flutter connection
+SHA-256 is computed over original file bytes before encryption and stored in package metadata. Decryption recomputes SHA-256 and rejects tampered/corrupted files.
 
-During Android emulator development, the host machine is usually reachable at:
+## Tests
 
-`http://10.0.2.2:8000`
+```bash
+pip install pytest
+pytest -q
+```
 
-For a physical phone, use your computer's LAN IP address and ensure both devices are on the same network.
+## Security notes
 
-The Flutter app should send JSON requests to the endpoints above. For example, the base URL can be configured once in the Flutter networking layer.
+- MD5/SHA-1 are not suitable for secure password storage.
+- S-DES, educational RSA/DSS, and small DH parameters are for learning only.
+- Do not use this project to protect real sensitive data.
+- Restrict CORS and add real auth for production deployments.
