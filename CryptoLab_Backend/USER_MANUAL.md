@@ -149,13 +149,28 @@ Response (downloadable JSON):
 
 Returns the original decrypted file as download. SHA-256 integrity is verified.
 
-## 7. Integrity verification
+## 7. Extra project-required endpoints
+
+- `POST /api/v1/sdes/keygen`: generates a random 10-bit S-DES key and derives subkeys K1/K2.
+- `POST /api/v1/des/round-keys`: body `{"key":"133457799BBCDFF1"}` returns all 16 DES round keys.
+- `POST /api/v1/files/hash`: upload a file + `algorithm` (`md5`, `sha1`, `sha256`) to hash file bytes.
+
+### Encrypt + Hash / Sign file mode
+- `POST /api/v1/files/encrypt-authenticated`
+  - multipart fields: `file`, `encryption` (`des` or `hybrid`), `key` (DES key hex or RSA public key PEM), `hash_algorithm` (`md5`/`sha1`/`sha256`), `hash_target` (`plaintext` or `ciphertext`), `sign` (`true` to add educational DSS signature).
+  - For Encrypt-then-Hash (Authenticated Encryption) use `hash_target=ciphertext`.
+  - Response JSON contains `package` (encrypted data + hash/signature metadata). Private keys are returned outside the package.
+- `POST /api/v1/files/decrypt-authenticated`
+  - upload the package + `key` (DES) or `private_key_pem` (hybrid).
+  - verifies DSS signature (if present) and hash before returning the original file.
+
+## 8. Integrity verification
 
 - SHA-256 hash of original file bytes is stored in the package.
 - On decryption, hash is recomputed and compared.
 - Tampered/corrupted files are rejected with HTTP 400.
 
-## 8. Other useful endpoints
+## 9. Other useful endpoints
 
 - `POST /api/v1/hash` - MD5
 - `POST /api/v1/hash/sha1` - SHA-1
@@ -164,7 +179,7 @@ Returns the original decrypted file as download. SHA-256 integrity is verified.
 - `POST /api/v1/rsa/keypair` - generate real RSA PEM keypair for hybrid demo
 - `POST /api/v1/sdes/text-encrypt` / `/api/v1/sdes/text-decrypt`
 
-## 9. Security notes
+## 10. Security notes
 
 - Educational implementation. Do not use for real secrets.
 - MD5/SHA-1 are broken for collision resistance.

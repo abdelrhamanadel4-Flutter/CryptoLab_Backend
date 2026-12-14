@@ -19,8 +19,11 @@ def _left_rotate(value, amount):
     return ((value << amount) | (value >> (32 - amount))) & 0xFFFFFFFF
 
 
-def md5_with_trace(message: str) -> tuple[str, list[dict[str, str]]]:
-    data = bytearray(message.encode("utf-8"))
+def md5_with_trace(message) -> tuple[str, list[dict[str, str]]]:
+    if isinstance(message, (bytes, bytearray)):
+        data = bytearray(message)
+    else:
+        data = bytearray(str(message).encode("utf-8"))
     original_data = bytes(data)
     original_length = len(data) * 8
     data.append(0x80)
@@ -106,7 +109,7 @@ def md5_with_trace(message: str) -> tuple[str, list[dict[str, str]]]:
     return digest, steps
 
 
-def md5(message: str) -> str:
+def md5(message) -> str:
     return md5_with_trace(message)[0]
 
 
@@ -164,6 +167,13 @@ def _sdes_keys(key):
     left, right = _left_shift(left, 2), _left_shift(right, 2)
     k2 = _permute(left + right, p8)
     return k1, k2
+
+
+def sdes_generate_key():
+    """Generate a random 10-bit S-DES key and derive subkeys K1, K2."""
+    key = "".join(secrets.choice("01") for _ in range(10))
+    k1, k2 = _sdes_keys(key)
+    return {"key": key, "k1": k1, "k2": k2}
 
 
 def _sdes_fk(bits, subkey):

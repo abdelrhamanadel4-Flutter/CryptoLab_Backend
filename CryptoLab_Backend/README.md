@@ -67,6 +67,8 @@ Health check: `http://127.0.0.1:8000/health`
 | POST | `/api/v1/decrypt-text` | S-DES text decryption |
 | POST | `/api/v1/keygen` | Educational RSA key generation |
 | POST | `/api/v1/rsa/keypair` | Real RSA PEM keypair for hybrid file demo |
+| POST | `/api/v1/sdes/keygen` | Generate a random 10-bit S-DES key + K1/K2 |
+| POST | `/api/v1/des/round-keys` | List the 16 DES round keys (PC-1, shifts, PC-2) |
 | POST | `/api/v1/simulate` | Algorithm simulation (MD5/S-DES/RSA/DH) |
 | GET/POST | `/api/v1/diffie-hellman/parameters` | Generate/validate DH parameters |
 | POST | `/api/v1/diffie-hellman/keypair` | Generate DH private/public key |
@@ -86,6 +88,9 @@ Health check: `http://127.0.0.1:8000/health`
 | POST | `/api/v1/files/des/decrypt` | Decrypt DES file package |
 | POST | `/api/v1/files/hybrid/encrypt` | Hybrid RSA+DES file encrypt |
 | POST | `/api/v1/files/hybrid/decrypt` | Hybrid RSA+DES file decrypt |
+| POST | `/api/v1/files/hash` | MD5/SHA-1/SHA-256 hash of an uploaded file |
+| POST | `/api/v1/files/encrypt-authenticated` | Encrypt + hash/sign file mode (Encrypt-then-Hash) |
+| POST | `/api/v1/files/decrypt-authenticated` | Verify integrity and decrypt authenticated package |
 
 ## Diffie-Hellman
 

@@ -98,7 +98,7 @@ def list_algorithms():
         "signing": ["DSS (educational)"],
         "key_exchange": ["Diffie-Hellman"],
         "pipeline": ["S-DES", "DES", "AES", "MD5", "SHA-1", "SHA-256", "RSA", "DSS", "Diffie-Hellman (context)"],
-        "file_operations": ["DES file encrypt/decrypt", "Hybrid RSA+DES file encrypt/decrypt", "SHA-256 integrity verification"],
+        "file_operations": ["DES file encrypt/decrypt", "Hybrid RSA+DES file encrypt/decrypt", "Encrypt+Hash/Sign file mode", "MD5/SHA-1/SHA-256 file hashing", "SHA-256 integrity verification"],
         "note": "Diffie-Hellman creates a shared key; it does not encrypt messages. "
                 "RSA/DSS use educational small parameters for demonstration only. "
                 "Hybrid file encryption never stores the RSA private key inside the encrypted package."
@@ -360,7 +360,7 @@ def extended_algorithms():
         'signing': ['DSS (educational)'],
         'key_exchange': ['Diffie-Hellman'],
         'pipeline': ['S-DES', 'DES', 'AES', 'MD5', 'SHA-1', 'SHA-256', 'RSA', 'DSS', 'Diffie-Hellman (context step)'],
-        'files': ['DES file encryption/decryption', 'RSA+DES hybrid file encryption/decryption', 'SHA-256 integrity verification'],
+        'files': ['DES file encryption/decryption', 'RSA+DES hybrid file encryption/decryption', 'Encrypt+Hash/Sign file mode', 'MD5/SHA-1/SHA-256 file hashing', 'SHA-256 integrity verification'],
         'notes': {
             'diffie_hellman': 'Key exchange/context step only; not a data encryption transform.',
             'rsa': 'Educational small-key RSA. Do not use for real data.',
@@ -382,6 +382,26 @@ def des_decrypt_api(request: dict):
         plain=ext.des_decrypt(request['ciphertext'],bytes.fromhex(request['key']),request.get('mode','CBC'))
         return {'algorithm':'DES','result':plain.decode('utf-8')}
     except (KeyError,ValueError,TypeError,UnicodeDecodeError) as e: raise HTTPException(status_code=400,detail=str(e))
+
+
+@router.post('/api/v1/des/round-keys', tags=['DES'])
+def des_round_keys_api(request: dict):
+    """List the 16 DES round keys derived from the provided 8-byte key (PC-1, shifts, PC-2)."""
+    try:
+        key_hex = str(request.get('key', ''))
+        key = bytes.fromhex(key_hex)
+        if len(key) != 8:
+            raise ValueError('DES key must be exactly 8 bytes (16 hex chars).')
+        rounds = ext.des_round_keys(key)
+        return {
+            'algorithm': 'DES',
+            'key_hex': key_hex.upper(),
+            'round_keys': [{'round': i + 1, 'key': rk} for i, rk in enumerate(rounds)],
+            'count': len(rounds),
+            'note': 'Round keys are derived using PC-1, left shifts per round, then PC-2 (FIPS 46-3 style).'
+        }
+    except (KeyError, ValueError, TypeError) as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 @router.post('/api/v1/aes/encrypt', tags=['AES'])
 def aes_encrypt_api(request: dict):
@@ -494,6 +514,12 @@ def dh_exchange_api(request: DHExchangeRequest):
         return algorithms.dh_full_exchange(request.prime, request.base)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+@router.post('/api/v1/sdes/keygen', tags=['S-DES'])
+def sdes_keygen_api():
+    """Generate a random 10-bit S-DES key and derived round keys K1/K2."""
+    return {'algorithm': 'S-DES', **algorithms.sdes_generate_key()}
+
 
 @router.post('/api/v1/sdes/text-encrypt', tags=['S-DES'])
 def sdes_text_encrypt_api(request: dict):
@@ -628,6 +654,192 @@ async def file_hybrid_decrypt(file: UploadFile = File(...), private_key_pem: str
 
 # SHA-1 and DSS educational endpoints
 from app.services import sha1_dss
+
+
+@router.post('/api/v1/files/hash', tags=['File Encryption'])
+async def file_hash(file: UploadFile = File(...), algorithm: str = Form('sha256')):
+    """Compute MD5/SHA-1/SHA-256 hash of an uploaded file (binary safe)."""
+    try:
+        data = await file.read()
+        algo = algorithm.lower().strip().replace('-', '')
+        name = _safe_download_name(file.filename or 'file')
+        if algo == 'md5':
+            digest = algorithms.md5(data)
+            full_name = 'MD5'
+            length = 32
+        elif algo in ('sha1', 'sha'):
+            digest = sha1_dss.sha1(data)
+            full_name = 'SHA-1'
+            length = 40
+        elif algo in ('sha256',):
+            digest = ext.sha256(data)
+            full_name = 'SHA-256'
+            length = 64
+        else:
+            raise ValueError('Unsupported hash algorithm. Use md5, sha1, or sha256.')
+        return {
+            'algorithm': full_name,
+            'filename': name,
+            'size': len(data),
+            'hash': digest,
+            'hash_length': length
+        }
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+def _file_hash_value(data: bytes, algo: str):
+    algo = algo.lower().strip().replace('-', '')
+    if algo == 'md5':
+        return 'MD5', algorithms.md5(data)
+    if algo in ('sha1', 'sha'):
+        return 'SHA-1', sha1_dss.sha1(data)
+    return 'SHA-256', ext.sha256(data)
+
+
+@router.post('/api/v1/files/encrypt-authenticated', tags=['File Encryption'])
+async def file_encrypt_authenticated(
+    file: UploadFile = File(...),
+    encryption: str = Form('des'),
+    key: str = Form(None),
+    mode: str = Form('CBC'),
+    hash_algorithm: str = Form('sha256'),
+    hash_target: str = Form('plaintext'),
+    sign: bool = Form(False)
+):
+    """Encrypt+Hash/Sign file mode (e.g., Encrypt-then-MAC style).
+
+    - encryption: 'des' or 'hybrid'
+    - hash_target: 'plaintext' (hash before encryption) or 'ciphertext' (Encrypt-then-Hash)
+    - sign=True adds an educational DSS signature over the selected hash digest string.
+    - For DES, provide `key` (16 hex chars). For hybrid, provide RSA `public_key_pem` in `key`
+      or omit it to generate a demo keypair (private key returned separately, never bundled).
+    """
+    try:
+        data = await file.read()
+        name = _safe_download_name(file.filename or 'file')
+        enc = encryption.lower().strip()
+        hash_name, digest = _file_hash_value(data if hash_target == 'plaintext' else b'', hash_algorithm)
+
+        package = {
+            'algorithm': f'{enc.upper()}+{hash_name}',
+            'mode': 'encrypt-authenticated',
+            'original_filename': name,
+            'original_size': len(data),
+            'encryption': enc,
+            'hash_algorithm': hash_name,
+            'hash_target': hash_target,
+            'hash': digest,
+            'integrity': {'algorithm': hash_name, 'value': digest, 'target': hash_target}
+        }
+        response_payload = {'package': package}
+        private_pem = None
+
+        if enc == 'des':
+            key_bytes = bytes.fromhex(str(key or ''))
+            if len(key_bytes) != 8:
+                raise ValueError('DES key must be exactly 8 bytes (16 hex chars).')
+            result = ext.des_encrypt(data, key_bytes, mode.upper())
+            package.update({'ciphertext': result['ciphertext'], 'iv': result.get('iv'), 'des_mode': mode.upper()})
+            if hash_target != 'plaintext':
+                hash_name, digest = _file_hash_value(bytes.fromhex(result['ciphertext']), hash_algorithm)
+                package.update({'hash_algorithm': hash_name, 'hash': digest,
+                                'integrity': {'algorithm': hash_name, 'value': digest, 'target': 'ciphertext'}})
+        elif enc == 'hybrid':
+            hybrid = ext.hybrid_encrypt_file(data, original_filename=name, rsa_public_key_pem=(key or None))
+            bundle = hybrid['bundle']
+            private_pem = hybrid.get('generated_private_key_pem')
+            package.update({
+                'ciphertext': bundle['ciphertext'],
+                'encrypted_key': bundle['encrypted_key'],
+                'iv': bundle.get('iv'),
+                'rsa_public_key': bundle.get('public_key')
+            })
+            if hash_target != 'plaintext':
+                hash_name, digest = _file_hash_value(bytes.fromhex(bundle['ciphertext']), hash_algorithm)
+                package.update({'hash_algorithm': hash_name, 'hash': digest,
+                                'integrity': {'algorithm': hash_name, 'value': digest, 'target': 'ciphertext'}})
+            if private_pem:
+                response_payload['note'] = hybrid.get('note', 'Private key returned separately; never inside package.')
+        else:
+            raise ValueError('Unsupported encryption mode. Use des or hybrid.')
+
+        if sign:
+            keys = sha1_dss.dss_keygen()
+            signature = sha1_dss.dss_sign(package['hash'], keys['private_key'])
+            package['signature'] = signature
+            package['dss_public_key'] = keys['public_key']
+            response_payload['dss_private_key'] = keys['private_key']
+
+        response_payload['private_key_pem'] = private_pem
+        return Response(
+            content=json.dumps(response_payload),
+            media_type='application/json',
+            headers={'Content-Disposition': f'attachment; filename="{name}.auth.json"'}
+        )
+    except (ValueError, TypeError) as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post('/api/v1/files/decrypt-authenticated', tags=['File Encryption'])
+async def file_decrypt_authenticated(
+    file: UploadFile = File(...),
+    key: str = Form(None),
+    private_key_pem: str = Form(None)
+):
+    """Decrypt an Encrypt+Hash/Sign package with integrity verification before returning the file."""
+    try:
+        raw = await file.read()
+        payload = json.loads(raw.decode('utf-8'))
+        package = payload.get('package') if isinstance(payload, dict) and 'package' in payload else payload
+        if not isinstance(package, dict):
+            raise ValueError('Encrypted package must be a JSON object.')
+        for field in ('ciphertext', 'encryption', 'hash', 'integrity'):
+            if field not in package:
+                raise ValueError(f'Corrupted or incomplete package. Missing field: {field}')
+
+        enc = str(package.get('encryption', '')).lower()
+        hash_target = package.get('hash_target') or package.get('integrity', {}).get('target', 'plaintext')
+
+        # Verify signature if present (educational DSS).
+        if 'signature' in package:
+            ok = sha1_dss.dss_verify(package['hash'], package['signature'], int(package['dss_public_key']))
+            if not ok:
+                raise ValueError('DSS signature verification failed.')
+
+        if enc == 'des':
+            key_bytes = bytes.fromhex(str(key or ''))
+            if len(key_bytes) != 8:
+                raise ValueError('DES key must be exactly 8 bytes (16 hex chars).')
+            data = ext.des_decrypt(package['ciphertext'], key_bytes, package.get('des_mode', 'CBC'))
+        elif enc == 'hybrid':
+            if not private_key_pem:
+                raise ValueError('private_key_pem is required for hybrid decryption.')
+            result = ext.hybrid_decrypt_file(package, private_key_pem=private_key_pem)
+            data = result['data']
+        else:
+            raise ValueError('Unsupported encryption mode in package.')
+
+        target_data = data if hash_target == 'plaintext' else bytes.fromhex(package['ciphertext'])
+        _, actual = _file_hash_value(target_data, package.get('hash_algorithm', 'sha256'))
+        if actual != package['hash']:
+            raise ValueError('Integrity verification failed: hash mismatch.')
+
+        name = _safe_download_name(package.get('original_filename', 'decrypted_file'))
+        return Response(
+            content=data,
+            media_type='application/octet-stream',
+            headers={
+                'Content-Disposition': f'attachment; filename="{name}"',
+                'X-Integrity-Verified': 'true',
+                'X-Hash-Algorithm': package.get('hash_algorithm', 'SHA-256')
+            }
+        )
+    except UnicodeDecodeError:
+        raise HTTPException(status_code=400, detail='Encrypted package must be a valid UTF-8 JSON file.')
+    except (ValueError, KeyError, TypeError, json.JSONDecodeError) as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
 
 @router.post('/api/v1/hash/sha1', tags=['Hashing'])
 def sha1_api(request: dict):
