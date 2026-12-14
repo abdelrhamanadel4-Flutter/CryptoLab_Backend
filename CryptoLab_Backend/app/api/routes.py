@@ -1,4 +1,7 @@
+import re
+
 from fastapi import APIRouter, HTTPException
+
 from app.schemas.crypto import (
     HashRequest, HashResponse, EncryptRequest, DecryptRequest, CryptoResponse, DHRequest, DHResponse,
     EncryptTextRequest, EncryptTextResponse, DecryptTextRequest, DecryptTextResponse,
@@ -10,13 +13,84 @@ from app.services import algorithms
 
 router = APIRouter()
 
+_MAX_TEXT_BYTES = 65536
+_MAX_SDES_SIMULATION_BYTES = 512
 
-@router.get("/health", tags=["General"])
+
+def _error(message):
+    raise HTTPException(status_code=400, detail=message)
+
+
+def _utf8_bytes(message):
+    try:
+        encoded = message.encode("utf-8")
+    except UnicodeEncodeError:
+        _error("Message must contain valid Unicode text.")
+    if len(encoded) > _MAX_TEXT_BYTES:
+        _error(f"UTF-8 input must not exceed {_MAX_TEXT_BYTES} bytes.")
+    return encoded
+
+
+def _text_bytes(message):
+    encoded = _utf8_bytes(message)
+    if not encoded:
+        _error("Message must not be empty.")
+    return encoded
+
+
+def _sdes_encrypt_bytes(data, key):
+    result = bytearray()
+    for value in data:
+        encrypted = algorithms.sdes_encrypt(format(value, "08b"), key)
+        result.append(int(encrypted, 2))
+    return bytes(result), len(data)
+
+
+def _parse_rsa_integer(value, label):
+    if not re.fullmatch(r"[0-9]+", value):
+        _error(f"{label} must be a non-negative decimal integer.")
+    return int(value)
+
+
+def _step(title, explanation, input_value, output_value):
+    return {
+        "title": title,
+        "explanation": explanation,
+        "input": str(input_value),
+        "output": str(output_value),
+    }
+
+
+@router.get(
+    "/health",
+    tags=["General"],
+    responses={200: {"content": {"application/json": {
+        "example": {"status": "ok", "service": "CryptoLab API"}
+    }}}},
+)
 def health():
     return {"status": "ok", "service": "CryptoLab API"}
 
 
-@router.get("/api/v1/algorithms", tags=["Algorithms"])
+@router.get(
+    "/api/v1/algorithms",
+    tags=["Algorithms"],
+    responses={200: {"content": {"application/json": {
+        "example": {
+            "hashing": ["MD5"],
+            "encryption": ["S-DES (single 8-bit block)", "RSA (educational integer)"],
+            "text_encryption": ["S-DES (UTF-8, no padding, hexadecimal ciphertext)"],
+            "key_generation": ["RSA"],
+            "simulation": ["MD5", "S-DES", "RSA", "Diffie-Hellman"],
+            "key_exchange": ["Diffie-Hellman"],
+            "notes": [
+                "MD5 is a one-way hash, not encryption.",
+                "S-DES and educational RSA are not suitable for protecting real data.",
+                "Diffie-Hellman creates a shared key; it does not encrypt messages.",
+            ],
+        }
+    }}}},
+)
 def list_algorithms():
     return {
         "hashing": ["MD5", "SHA-1", "SHA-256"],
@@ -31,15 +105,22 @@ def list_algorithms():
     }
 
 
-@router.post("/api/v1/hash", response_model=HashResponse, tags=["Hashing"])
+@router.post(
+    "/api/v1/hash",
+    response_model=HashResponse,
+    tags=["Hashing"],
+    summary="Calculate an MD5 digest",
+    description="MD5 is a one-way hash, not encryption. It is not suitable for password storage or security-sensitive integrity checks.",
+)
 def create_hash(request: HashRequest):
     if request.algorithm.lower() != "md5":
-        raise HTTPException(status_code=400, detail="Supported hash algorithm: MD5")
+        _error("Supported hash algorithm: MD5")
+    _utf8_bytes(request.message)
     return {
         "algorithm": "MD5",
         "input": request.message,
         "hash": algorithms.md5(request.message),
-        "hash_length": 32
+        "hash_length": 32,
     }
 
 
@@ -54,18 +135,18 @@ def encrypt(request: EncryptRequest):
             p = request.p if request.p is not None else 53
             q = request.q if request.q is not None else 59
             e = request.e if request.e is not None else 3
-            message = int(request.message)
+            message = _parse_rsa_integer(request.message, "RSA message")
             public_key, _ = algorithms.rsa_keys(p, q, e)
-            if message < 0 or message >= public_key["n"]:
+            if message >= public_key["n"]:
                 raise ValueError(f"RSA message must be between 0 and {public_key['n'] - 1}")
             return {
                 "algorithm": "RSA",
                 "result": str(algorithms.rsa_encrypt_number(message, public_key)),
                 "public_key": public_key
             }
-        raise ValueError("Supported encryption algorithms: S-DES, RSA")
+        _error("Supported encryption algorithms: S-DES, RSA")
     except (ValueError, TypeError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        _error(str(exc))
 
 
 @router.post("/api/v1/decrypt", response_model=CryptoResponse, tags=["Decryption"])
@@ -79,68 +160,81 @@ def decrypt(request: DecryptRequest):
             p = request.p if request.p is not None else 53
             q = request.q if request.q is not None else 59
             e = request.e if request.e is not None else 3
+            cipher = _parse_rsa_integer(request.message, "RSA ciphertext")
             _, private_key = algorithms.rsa_keys(p, q, e)
-            cipher = int(request.message)
-            if cipher < 0 or cipher >= private_key["n"]:
+            if cipher >= private_key["n"]:
                 raise ValueError(f"RSA ciphertext must be between 0 and {private_key['n'] - 1}")
             return {
                 "algorithm": "RSA",
                 "result": str(algorithms.rsa_decrypt_number(cipher, private_key)),
                 "private_key": private_key
             }
-        raise ValueError("Supported decryption algorithms: S-DES, RSA")
+        _error("Supported decryption algorithms: S-DES, RSA")
     except (ValueError, TypeError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        _error(str(exc))
 
 
-@router.post("/api/v1/encrypt-text", response_model=EncryptTextResponse, tags=["Text Encryption"])
+@router.post(
+    "/api/v1/encrypt-text",
+    response_model=EncryptTextResponse,
+    tags=["Text Encryption"],
+    summary="Encrypt UTF-8 text with educational S-DES",
+    description=(
+        "UTF-8 bytes are encrypted one byte per 8-bit S-DES block; no padding is needed. "
+        "The result is lowercase hexadecimal. S-DES is educational and not secure."
+    ),
+)
 def encrypt_text(request: EncryptTextRequest):
-    """Encrypt text using S-DES on 8-bit blocks with a 10-bit key."""
     try:
-        blocks = []
-        block_count = 0
-        # Process message in 8-bit blocks
-        for i in range(0, len(request.message), 8):
-            block = request.message[i:i+8]
-            # Pad block if less than 8 bits
-            if len(block) < 8:
-                block = block + "0" * (8 - len(block))
-            if len(block) != 8:
-                raise ValueError(f"Block {i//8 + 1} is incomplete after padding")
-            if len(request.key) != 10 or not all(bit in "01" for bit in request.key):
-                raise ValueError("Key must be exactly 10 binary digits")
-            encrypted_block = algorithms.sdes_encrypt(block, request.key)
-            blocks.append(encrypted_block)
-            block_count += 1
-        result = "".join(blocks)
-        return {"algorithm": "S-DES", "result": result, "block_count": block_count}
+        encoded = _text_bytes(request.message)
+        ciphertext, block_count = _sdes_encrypt_bytes(encoded, request.key)
+        return {
+            "algorithm": "s-des",
+            "result": ciphertext.hex(),
+            "block_count": block_count,
+        }
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        _error(str(exc))
 
 
-@router.post("/api/v1/decrypt-text", response_model=DecryptTextResponse, tags=["Text Decryption"])
+@router.post(
+    "/api/v1/decrypt-text",
+    response_model=DecryptTextResponse,
+    tags=["Text Decryption"],
+    summary="Decrypt S-DES hexadecimal ciphertext",
+    description=(
+        "Accepts lowercase or uppercase hexadecimal ciphertext containing complete 8-bit S-DES blocks. "
+        "The decrypted bytes must be valid UTF-8. No padding is used."
+    ),
+)
 def decrypt_text(request: DecryptTextRequest):
-    """Decrypt text using S-DES on 8-bit blocks with a 10-bit key."""
+    ciphertext_hex = request.message
+    if not re.fullmatch(r"(?:[0-9a-fA-F]{2})+", ciphertext_hex):
+        _error("Ciphertext must be non-empty hexadecimal text.")
+    if len(ciphertext_hex) % 2:
+        _error("Ciphertext must contain complete 8-bit S-DES blocks (2 hex characters each).")
+    ciphertext = bytes.fromhex(ciphertext_hex)
+    if len(ciphertext) > _MAX_TEXT_BYTES:
+        _error(f"Ciphertext must not exceed {_MAX_TEXT_BYTES} bytes.")
+
     try:
-        blocks = []
-        block_count = 0
-        # Process message in 8-bit blocks (ciphertext should have block_count * 8 bits)
-        for i in range(0, len(request.message), 8):
-            block = request.message[i:i+8]
-            # Pad block if less than 8 bits
-            if len(block) < 8:
-                block = block + "0" * (8 - len(block))
-            if len(block) != 8:
-                raise ValueError(f"Block {i//8 + 1} is incomplete after padding")
-            if len(request.key) != 10 or not all(bit in "01" for bit in request.key):
-                raise ValueError("Key must be exactly 10 binary digits")
-            decrypted_block = algorithms.sdes_decrypt(block, request.key)
-            blocks.append(decrypted_block)
-            block_count += 1
-        result = "".join(blocks)
-        return {"algorithm": "S-DES", "result": result, "block_count": block_count}
+        plaintext = bytearray()
+        for value in ciphertext:
+            decrypted = algorithms.sdes_decrypt(format(value, "08b"), request.key)
+            plaintext.append(int(decrypted, 2))
+        try:
+            message = plaintext.decode("utf-8")
+        except UnicodeDecodeError:
+            _error("Decrypted bytes are not valid UTF-8; check the key and ciphertext.")
+        if not message:
+            _error("Decrypted message is empty.")
+        return {
+            "algorithm": "s-des",
+            "result": message,
+            "block_count": len(ciphertext),
+        }
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        _error(str(exc))
 
 
 @router.post("/api/v1/keygen", response_model=KeygenResponse, tags=["RSA Key Generation"])
