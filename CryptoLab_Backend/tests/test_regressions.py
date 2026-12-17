@@ -171,6 +171,6 @@ def test_file_integrity_mismatch_and_invalid_signature():
     # invalid signature case
     enc2 = client.post('/api/v1/files/encrypt-authenticated', data={'encryption':'des','key':'133457799BBCDFF1','hash_algorithm':'sha256','hash_target':'plaintext','sign':'true'}, files={'file':('a.txt', content, 'text/plain')})
     payload = enc2.json()
-    payload['package']['signature']['r'] = 999999
+    payload['package']['signature'] = '00' * 64
     dec2 = client.post('/api/v1/files/decrypt-authenticated', data={'key':'133457799BBCDFF1'}, files={'file':('a.auth.json', json.dumps(payload).encode(), 'application/json')})
     assert dec2.status_code == 400

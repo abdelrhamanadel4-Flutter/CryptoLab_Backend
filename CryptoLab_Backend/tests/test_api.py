@@ -35,6 +35,16 @@ def test_hash_and_single_block_endpoints_keep_their_contracts():
     assert oversized_utf8.status_code == 400
     assert "65536 bytes" in oversized_utf8.json()["detail"]
 
+    sha1_response = client.post(
+        "/api/v1/hash/sha1", json={"message": "abc"}
+    )
+    assert sha1_response.status_code == 200
+    assert sha1_response.json() == {
+        "algorithm": "SHA-1",
+        "hash": "a9993e364706816aba3e25717850c26c9cd0d89d",
+        "hash_length": 40,
+    }
+
     encrypted = client.post(
         "/api/v1/encrypt",
         json={"algorithm": "sdes", "message": "10100010", "key": SDES_KEY},
@@ -140,6 +150,77 @@ def test_rsa_keygen_rejects_incomplete_composite_or_invalid_exponent():
     assert client.post(
         "/api/v1/keygen", json={"p": 53, "q": 59, "e": 2}
     ).status_code == 400
+
+
+def test_dss_keygen_sign_and_verify_endpoints():
+    keys_response = client.post("/api/v1/dss/keygen")
+    assert keys_response.status_code == 200
+    keys = keys_response.json()
+    assert keys["algorithm"] == "DSS"
+    assert keys["curve"] == "NIST192p"
+    assert "BEGIN" in keys["private_key"]
+    assert "BEGIN" in keys["public_key"]
+
+    signed = client.post(
+        "/api/v1/dss/sign",
+        json={"message": "Message", "private_key": keys["private_key"]},
+    )
+    assert signed.status_code == 200
+    signature = signed.json()["signature"]
+
+    verified = client.post(
+        "/api/v1/dss/verify",
+        json={
+            "message": "Message",
+            "signature": signature,
+            "public_key": keys["public_key"],
+        },
+    )
+    assert verified.status_code == 200
+    assert verified.json()["valid"] is True
+
+    tampered = client.post(
+        "/api/v1/dss/verify",
+        json={
+            "message": "Tampered",
+            "signature": signature,
+            "public_key": keys["public_key"],
+        },
+    )
+    assert tampered.status_code == 200
+    assert tampered.json()["valid"] is False
+
+
+def test_dss_simulation_returns_steps_and_verified_signature():
+    response = client.post(
+        "/api/v1/simulate",
+        json={"algorithm": "dss", "message": "Message"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["algorithm"] == "dss"
+    assert [step["title"] for step in body["steps"]] == [
+        "UTF-8 encoding",
+        "Key generation",
+        "Digital signature",
+        "Signature verification",
+    ]
+    assert '"verified": true' in body["result"]
+
+
+def test_sha1_simulation_uses_algorithm_module():
+    response = client.post(
+        "/api/v1/simulate",
+        json={"algorithm": "sha1", "message": "abc"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["result"] == "a9993e364706816aba3e25717850c26c9cd0d89d"
+    assert any(
+        step["title"].startswith("Block 1, rounds")
+        for step in response.json()["steps"]
+    )
 
 
 def test_simulate_md5_sdes_rsa_and_legacy_diffie_hellman():

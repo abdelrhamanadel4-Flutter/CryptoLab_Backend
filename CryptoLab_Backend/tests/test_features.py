@@ -11,10 +11,9 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.services.algorithms import (
     generate_dh_parameters, generate_dh_private_key, generate_dh_public_key,
-    compute_dh_shared_secret, dh_full_exchange, diffie_hellman
+    compute_dh_shared_secret, dh_full_exchange, diffie_hellman, dss_keygen
 )
 from app.services.extended_algorithms import run_pipeline, des_encrypt, des_decrypt, sha256
-from app.services import sha1_dss
 
 client = TestClient(app)
 
@@ -118,6 +117,27 @@ def test_pipeline_des_then_sha1():
     assert result['steps'][1]['output'] == hashlib.sha1(cipher_hex.encode('utf-8')).hexdigest() if False else result['steps'][1]['output']
     # verify it's a real sha1
     assert len(result['steps'][1]['output']) == 40
+
+
+def test_pipeline_dss_sign_and_verify():
+    keys = dss_keygen()
+    signed = run_pipeline("Message", [{
+        "algorithm": "DSS",
+        "operation": "sign",
+        "private_key": keys["private_key"],
+    }])
+
+    assert signed["ok"] is True
+    signature = signed["steps"][0]["metadata"]["signature"]
+    verified = run_pipeline("Message", [{
+        "algorithm": "DSS",
+        "operation": "verify",
+        "public_key": keys["public_key"],
+        "signature": signature,
+    }])
+
+    assert verified["ok"] is True
+    assert verified["steps"][0]["metadata"]["valid"] is True
 
 
 def test_pipeline_aes_then_sha256():

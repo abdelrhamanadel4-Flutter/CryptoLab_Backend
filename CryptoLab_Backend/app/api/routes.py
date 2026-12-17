@@ -13,7 +13,8 @@ from app.schemas.crypto import (
 )
 from app.services import algorithms
 from app.services import extended_algorithms as ext
-from app.services import sha1_dss
+from app.algorithms.hashes import sha1, sha256
+from app.simulation import dss_simulation, md5_simulation, sdes_simulation, sha1_simulation, sha256_simulation
 
 router = APIRouter()
 
@@ -84,7 +85,7 @@ def health():
             "hashing": ["MD5"],
             "encryption": ["S-DES (single 8-bit block)", "RSA (educational integer)"],
             "text_encryption": ["S-DES (UTF-8, no padding, hexadecimal ciphertext)"],
-            "key_generation": ["RSA"],
+            "key_generation": ["RSA", "DSS (ECDSA)"],
             "simulation": ["MD5", "S-DES", "RSA", "Diffie-Hellman"],
             "key_exchange": ["Diffie-Hellman"],
             "notes": [
@@ -103,7 +104,7 @@ def list_algorithms():
         "key_generation": ["RSA"],
         "simulation": ["MD5", "S-DES", "DES", "AES", "RSA", "Diffie-Hellman", "SHA-1", "SHA-256", "DSS"],
         "key_exchange": ["Diffie-Hellman"],
-        "signing": ["DSS (educational)"],
+        "signing": ["DSS (ECDSA, NIST256p)"],
         "pipeline": ["S-DES", "DES", "AES", "MD5", "SHA-1", "SHA-256", "RSA", "DSS", "Diffie-Hellman (context)"],
         "file_operations": ["DES file encrypt/decrypt", "Hybrid RSA+DES file encrypt/decrypt", "Encrypt+Hash/Sign file mode", "MD5/SHA-1/SHA-256 file hashing", "SHA-256 integrity verification"],
         "notes": [
@@ -112,7 +113,7 @@ def list_algorithms():
             "Diffie-Hellman creates a shared key; it does not encrypt messages.",
         ],
         "note": "Diffie-Hellman creates a shared key; it does not encrypt messages. "
-                "RSA/DSS use educational small parameters for demonstration only. "
+                "RSA uses educational small parameters; DSS uses the ecdsa package defaults. "
                 "Hybrid file encryption never stores the RSA private key inside the encrypted package."
     }
 
@@ -311,8 +312,8 @@ def simulate(request: SimulationRequest):
         if request.message is None:
             _error("message is required for MD5 simulation.")
         _utf8_bytes(request.message)
-        digest, steps = algorithms.md5_with_trace(request.message)
-        return {"algorithm": "md5", "steps": steps, "result": digest}
+        trace = md5_simulation.md5_simulation(request.message)
+        return {"algorithm": "md5", **trace}
 
     if algorithm in ("s-des", "sdes"):
         if request.message is None:
@@ -323,16 +324,7 @@ def simulate(request: SimulationRequest):
             encoded = _text_bytes(request.message)
             if len(encoded) > _MAX_SDES_SIMULATION_BYTES:
                 _error(f"S-DES simulation input must not exceed {_MAX_SDES_SIMULATION_BYTES} UTF-8 bytes.")
-            ciphertext, _ = _sdes_encrypt_bytes(encoded, request.key)
-            steps = [_step("UTF-8 encoding", "Encode the submitted text as UTF-8 bytes.", "submitted string", encoded.hex())]
-            steps.append(_step("Block preparation", "UTF-8 encodes directly into complete 8-bit S-DES blocks, so no padding is added.", f"{len(encoded)} bytes", encoded.hex()))
-            for block_number, value in enumerate(encoded):
-                encrypted, block_steps = algorithms.sdes_block_trace(format(value, "08b"), request.key)
-                steps.extend(_step(f"Byte block {block_number + 1}: {step['title']}", step["explanation"], step["input"], step["output"]) for step in block_steps)
-                if encrypted != format(ciphertext[block_number], "08b"):
-                    raise RuntimeError("S-DES trace output did not match encryption output.")
-            steps.append(_step("Hexadecimal ciphertext", "Serialize encrypted bytes as lowercase hexadecimal.", f"{len(ciphertext)} encrypted bytes", ciphertext.hex()))
-            return {"algorithm": "s-des", "steps": steps, "result": ciphertext.hex()}
+            return {"algorithm": "s-des", **sdes_simulation.sdes_simulation(request.message, request.key)}
         except (ValueError, TypeError) as exc:
             _error(str(exc))
 
@@ -363,19 +355,18 @@ def simulate(request: SimulationRequest):
 
     if algorithm in ("diffie-hellman", "dh"):
         try:
-            result = algorithms.diffie_hellman(request.prime, request.base, request.private_a, request.private_b)
+            trace = algorithms.dh_steps(
+                request.prime, request.base, request.private_a, request.private_b
+            )
+            result = trace["result"]
         except ValueError as exc:
             _error(str(exc))
-        steps = [
-            _step("Public parameters", "Use the submitted prime modulus and base.", f"prime={request.prime}, base={request.base}", f"prime={request.prime}, base={request.base}"),
-            _step("Alice public value", "Calculate A = base^private_a mod prime.", f"{request.base}^{request.private_a} mod {request.prime}", str(result["public_a"])),
-            _step("Bob public value", "Calculate B = base^private_b mod prime.", f"{request.base}^{request.private_b} mod {request.prime}", str(result["public_b"])),
-            _step("Public value exchange", "Exchange A and B; private exponents are not exchanged.", f"A={result['public_a']}, B={result['public_b']}", f"Alice receives B={result['public_b']}; Bob receives A={result['public_a']}"),
-            _step("Alice shared-secret calculation", "Calculate shared_a = B^private_a mod prime.", f"{result['public_b']}^{request.private_a} mod {request.prime}", str(result["shared_key_a"])),
-            _step("Bob shared-secret calculation", "Calculate shared_b = A^private_b mod prime.", f"{result['public_a']}^{request.private_b} mod {request.prime}", str(result["shared_key_b"])),
-            _step("Shared-secret comparison", "Compare the independently calculated values.", f"{result['shared_key_a']} and {result['shared_key_b']}", str(result["keys_match"])),
-        ]
-        return {"algorithm": "diffie-hellman", "steps": steps, "result": str(result["shared_key_a"]), **result}
+        return {
+            "algorithm": "diffie-hellman",
+            "steps": trace["steps"],
+            "result": str(result["shared_key_a"]),
+            **result,
+        }
 
     if algorithm == "des":
         if request.message is None:
@@ -466,52 +457,23 @@ def simulate(request: SimulationRequest):
     if algorithm in ("sha-1", "sha1"):
         if request.message is None:
             _error("message is required for SHA-1 simulation.")
-        msg_bytes = request.message.encode("utf-8")
-        digest = sha1_dss.sha1(msg_bytes)
-        bit_len = len(msg_bytes) * 8
-        padded_len = ((len(msg_bytes) + 1 + 8 + 63) // 64) * 64
-        steps = [
-            _step("Input (UTF-8)", "Encode the message as UTF-8 bytes.", request.message, msg_bytes.hex()),
-            _step("Padding", "Append 0x80, then zeros, then 64-bit big-endian message length so total length is a multiple of 512 bits.", f"{bit_len} bits", f"padded to {padded_len} bytes ({padded_len//64} block(s))"),
-            _step("Initialize hash state", "Set initial 32-bit words H0..H4.", "constants", "H0=67452301 H1=EFCDAB89 H2=98BADCFE H3=10325476 H4=C3D2E1F0"),
-            _step("Process blocks", "For each 512-bit block: build 80-word schedule, run 80 rounds (f/k vary by round), add to state.", f"{padded_len//64} block(s)", "state updated"),
-            _step("Final digest", "Concatenate H0..H4 as 160-bit hex digest.", "H0..H4", digest),
-        ]
-        return {"algorithm": "sha-1", "steps": steps, "result": digest}
+        return {
+            "algorithm": "sha-1",
+            **sha1_simulation.sha1_simulation(request.message),
+        }
 
     if algorithm in ("sha-256", "sha256"):
         if request.message is None:
             _error("message is required for SHA-256 simulation.")
-        msg_bytes = request.message.encode("utf-8")
-        digest = ext.sha256(msg_bytes)
-        bit_len = len(msg_bytes) * 8
-        padded_len = ((len(msg_bytes) + 1 + 8 + 63) // 64) * 64
-        steps = [
-            _step("Input (UTF-8)", "Encode the message as UTF-8 bytes.", request.message, msg_bytes.hex()),
-            _step("Padding", "Append 0x80, zeros, and 64-bit big-endian length to reach a 512-bit multiple.", f"{bit_len} bits", f"padded to {padded_len} bytes ({padded_len//64} block(s))"),
-            _step("Initialize hash state", "Set initial hash values H0..H7 (first 32 bits of fractional parts of sqrt of first 8 primes).", "constants", "H0..H7 initialized"),
-            _step("Process blocks", "For each block: create 64-word message schedule, run 64 compression rounds, add to hash state.", f"{padded_len//64} block(s)", "state updated"),
-            _step("Final digest", "Concatenate H0..H7 as 256-bit hex digest.", "H0..H7", digest),
-        ]
-        return {"algorithm": "sha-256", "steps": steps, "result": digest}
+        return {"algorithm": "sha-256", **sha256_simulation.sha256_simulation(request.message)}
 
     if algorithm in ("dss", "dsa"):
         if request.message is None:
             _error("message is required for DSS/DSA simulation.")
-        params = {"p": sha1_dss.P, "q": sha1_dss.Q, "g": sha1_dss.G}
-        keypair = sha1_dss.dss_keygen()
-        # deterministic-ish not possible with library? our sign uses random k; we expose actual values.
-        signature = sha1_dss.dss_sign(request.message, keypair["private_key"])
-        verified = sha1_dss.dss_verify(request.message, signature, keypair["public_key"])
-        h = int(sha1_dss.sha1(request.message), 16) % params["q"]
-        steps = [
-            _step("Public parameters", "Use DSS/DSA parameters (small educational demo values).", f"p={params['p']}, q={params['q']}, g={params['g']}", f"p={params['p']}, q={params['q']}, g={params['g']}"),
-            _step("Key generation", "Choose private key x and compute public key y = g^x mod p. (Server-generated demo key pair.)", "random x", f"x={keypair['private_key']}, y={keypair['public_key']}"),
-            _step("Hash message", "Compute SHA-1 hash of the message and reduce mod q.", request.message, f"SHA-1={sha1_dss.sha1(request.message)}, h={h}"),
-            _step("Sign", "Pick random k, compute r=(g^k mod p) mod q and s=k^-1(h + x*r) mod q. (Server-generated random k.)", f"h={h}, x={keypair['private_key']}", f"r={signature['r']}, s={signature['s']}"),
-            _step("Verify", "Compute w=s^-1, u1=h*w mod q, u2=r*w mod q, v=((g^u1*y^u2) mod p) mod q; valid if v==r.", f"r={signature['r']}, s={signature['s']}, y={keypair['public_key']}", str(verified)),
-        ]
-        return {"algorithm": "dss", "steps": steps, "result": json.dumps({"signature": signature, "public_key": keypair["public_key"], "verified": verified}, sort_keys=True)}
+        return {
+            "algorithm": "dss",
+            **dss_simulation.dss_simulation(request.message),
+        }
 
     _error("Supported simulation algorithms: MD5, S-DES, DES, AES, RSA, Diffie-Hellman, SHA-1, SHA-256, DSS/DSA.")
 
@@ -533,7 +495,7 @@ def extended_algorithms():
         'notes': {
             'diffie_hellman': 'Key exchange/context step only; not a data encryption transform.',
             'rsa': 'Educational small-key RSA. Do not use for real data.',
-            'dss': 'Educational small-parameter DSS. Do not use for real data.'
+            'dss': 'ECDSA/DSS uses demonstration defaults. Do not use for production.'
         }
     }
 
@@ -618,7 +580,7 @@ def aes_decrypt_api(request: dict):
 @router.post('/api/v1/hash/sha256', tags=['Hashing'])
 def sha256_api(request: dict):
     value=request.get('message','').encode('utf-8')
-    return {'algorithm':'SHA-256','hash':ext.sha256(value),'hash_length':64}
+    return {'algorithm':'SHA-256','hash':sha256(value),'hash_length':64}
 
 @router.post('/api/v1/pipeline/run', tags=['Pipeline'])
 def pipeline_api(request: dict):
@@ -854,10 +816,6 @@ async def file_hybrid_decrypt(file: UploadFile = File(...), private_key_pem: str
     except (ValueError, KeyError, json.JSONDecodeError) as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-# SHA-1 and DSS educational endpoints
-from app.services import sha1_dss
-
-
 @router.post('/api/v1/files/hash', tags=['File Encryption'])
 async def file_hash(file: UploadFile = File(...), algorithm: str = Form('sha256')):
     """Compute MD5/SHA-1/SHA-256 hash of an uploaded file (binary safe)."""
@@ -870,11 +828,11 @@ async def file_hash(file: UploadFile = File(...), algorithm: str = Form('sha256'
             full_name = 'MD5'
             length = 32
         elif algo in ('sha1', 'sha'):
-            digest = sha1_dss.sha1(data)
+            digest = sha1(data)
             full_name = 'SHA-1'
             length = 40
         elif algo in ('sha256',):
-            digest = ext.sha256(data)
+            digest = sha256(data)
             full_name = 'SHA-256'
             length = 64
         else:
@@ -895,8 +853,8 @@ def _file_hash_value(data: bytes, algo: str):
     if algo == 'md5':
         return 'MD5', algorithms.md5(data)
     if algo in ('sha1', 'sha'):
-        return 'SHA-1', sha1_dss.sha1(data)
-    return 'SHA-256', ext.sha256(data)
+        return 'SHA-1', sha1(data)
+    return 'SHA-256', sha256(data)
 
 
 @router.post('/api/v1/files/encrypt-authenticated', tags=['File Encryption'])
@@ -967,9 +925,9 @@ async def file_encrypt_authenticated(
             raise ValueError('Unsupported encryption mode. Use des or hybrid.')
 
         if sign:
-            keys = sha1_dss.dss_keygen()
-            signature = sha1_dss.dss_sign(package['hash'], keys['private_key'])
-            package['signature'] = signature
+            keys = algorithms.dss_keygen()
+            signature = algorithms.dss_sign(package['hash'], keys['private_key'])
+            package['signature'] = signature.hex()
             package['dss_public_key'] = keys['public_key']
             response_payload['dss_private_key'] = keys['private_key']
 
@@ -1005,7 +963,10 @@ async def file_decrypt_authenticated(
 
         # Verify signature if present (educational DSS).
         if 'signature' in package:
-            ok = sha1_dss.dss_verify(package['hash'], package['signature'], int(package['dss_public_key']))
+            signature = bytes.fromhex(package['signature'])
+            ok = algorithms.dss_verify(
+                package['hash'], signature, package['dss_public_key']
+            )
             if not ok:
                 raise ValueError('DSS signature verification failed.')
 
@@ -1045,21 +1006,26 @@ async def file_decrypt_authenticated(
 
 @router.post('/api/v1/hash/sha1', tags=['Hashing'])
 def sha1_api(request: dict):
-    digest=sha1_dss.sha1(request.get('message',''))
+    digest=sha1(request.get('message',''))
     return {'algorithm':'SHA-1','hash':digest,'hash_length':40}
 
 @router.post('/api/v1/dss/keygen', tags=['DSS'])
 def dss_keygen_api():
-    return sha1_dss.dss_keygen()
+    return {'algorithm': 'DSS', **algorithms.dss_keygen()}
 
 @router.post('/api/v1/dss/sign', tags=['DSS'])
 def dss_sign_api(request: dict):
-    try: return {'algorithm':'DSS','signature':sha1_dss.dss_sign(request['message'],int(request['private_key']))}
+    try:
+        signature = algorithms.dss_sign(request['message'], request['private_key'])
+        return {'algorithm': 'DSS', 'signature': signature.hex()}
     except (KeyError,TypeError,ValueError) as e: raise HTTPException(status_code=400,detail=str(e))
 
 @router.post('/api/v1/dss/verify', tags=['DSS'])
 def dss_verify_api(request: dict):
     try:
-        valid=sha1_dss.dss_verify(request['message'],request['signature'],int(request['public_key']))
-        return {'algorithm':'DSS','valid':valid}
+        signature = bytes.fromhex(request['signature'])
+        valid = algorithms.dss_verify(
+            request['message'], signature, request['public_key']
+        )
+        return {'algorithm': 'DSS', 'valid': valid}
     except (KeyError,TypeError,ValueError) as e: raise HTTPException(status_code=400,detail=str(e))

@@ -126,7 +126,10 @@ def aes_decrypt(ciphertext_hex, key: bytes, iv_hex=None):
     except ValueError as exc:
         raise ValueError('Invalid padding or wrong key/IV.') from exc
 
-def sha256(data: bytes): return hashlib.sha256(data).hexdigest()
+def sha256(data: bytes):
+    """Compatibility wrapper around the educational shared SHA-256."""
+    from app.algorithms.hashes import sha256 as sha256_educational
+    return sha256_educational(data)
 
 # -------------------- Pipeline Engine --------------------
 
@@ -265,7 +268,8 @@ def run_pipeline(data, steps: list):
         sdes_encrypt_text, sdes_decrypt_text, rsa_keygen as _rsa_keygen,
         rsa_encrypt_number, rsa_decrypt_number
     )
-    from app.services.sha1_dss import sha1 as _sha1, dss_sign as _dss_sign, dss_verify as _dss_verify, dss_keygen as _dss_keygen
+    from app.algorithms.sha1 import sha1 as _sha1
+    from app.services.algorithms import dss_sign as _dss_sign, dss_verify as _dss_verify
 
     if data is None or (isinstance(data, str) and data == "" and not steps):
         raise ValueError("Pipeline input data is required.")
@@ -293,7 +297,8 @@ def run_pipeline(data, steps: list):
                 metadata.update({"hash_length": 64})
 
             elif algo == "MD5":
-                digest = hashlib.md5(current_bytes).hexdigest()
+                from app.algorithms.hashes import md5 as md5_educational
+                digest = md5_educational(current_bytes)
                 current_bytes = digest.encode("utf-8")
                 output_display = digest
                 metadata.update({"hash_length": 32})
@@ -415,19 +420,21 @@ def run_pipeline(data, steps: list):
             elif algo == "DSS":
                 message = current_bytes.decode("utf-8")
                 if op == "sign":
-                    private_key = int(step["private_key"])
-                    signature = _dss_sign(message, private_key)
+                    signature = _dss_sign(message, step["private_key"]).hex()
                     # keep message as current bytes but expose signature
-                    output_display = json.dumps(signature, sort_keys=True)
-                    metadata.update({"signature": signature, "message_hash_sha1": _sha1(message)})
+                    output_display = signature
+                    metadata.update({
+                        "signature": signature,
+                        "message_hash_sha1": _sha1(current_bytes),
+                    })
                     context["dss_signature"] = signature
                     # pipeline data remains the signed message
                 else:
-                    public_key = int(step["public_key"])
-                    signature = step["signature"]
+                    public_key = step["public_key"]
+                    signature = bytes.fromhex(step["signature"])
                     valid = _dss_verify(message, signature, public_key)
                     output_display = "valid" if valid else "invalid"
-                    metadata.update({"signature": signature, "public_key": public_key, "valid": valid})
+                    metadata.update({"signature": step["signature"], "public_key": public_key, "valid": valid})
                     if not valid:
                         raise ValueError("DSS signature verification failed.")
 

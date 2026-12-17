@@ -9,7 +9,7 @@ if ROOT not in sys.path:
 from fastapi.testclient import TestClient
 from app.main import app
 from app.services.algorithms import md5
-from app.services.sha1_dss import sha1
+from app.algorithms.sha1 import sha1
 
 client = TestClient(app)
 
