@@ -14,7 +14,7 @@ from app.schemas.crypto import (
 from app.services import algorithms
 from app.services import extended_algorithms as ext
 from app.algorithms.hashes import sha1, sha256
-from app.simulation import dss_simulation, md5_simulation, sdes_simulation, sha1_simulation, sha256_simulation
+from app.simulation import aes_simulation, des_simulation, dss_simulation, md5_simulation, sdes_simulation, sha1_simulation, sha256_simulation
 
 router = APIRouter()
 
@@ -104,7 +104,7 @@ def list_algorithms():
         "key_generation": ["RSA"],
         "simulation": ["MD5", "S-DES", "DES", "AES", "RSA", "Diffie-Hellman", "SHA-1", "SHA-256", "DSS"],
         "key_exchange": ["Diffie-Hellman"],
-        "signing": ["DSS (ECDSA, NIST256p)"],
+        "signing": ["DSS (ECDSA, NIST192p)"],
         "pipeline": ["S-DES", "DES", "AES", "MD5", "SHA-1", "SHA-256", "RSA", "DSS", "Diffie-Hellman (context)"],
         "file_operations": ["DES file encrypt/decrypt", "Hybrid RSA+DES file encrypt/decrypt", "Encrypt+Hash/Sign file mode", "MD5/SHA-1/SHA-256 file hashing", "SHA-256 integrity verification"],
         "notes": [
@@ -371,88 +371,22 @@ def simulate(request: SimulationRequest):
     if algorithm == "des":
         if request.message is None:
             _error("message is required for DES simulation.")
-        mode = (request.mode or "CBC").upper()
-        if mode not in ("CBC", "ECB"):
-            _error("DES mode must be CBC or ECB.")
-        key_hex = request.key or "133457799BBCDFF1"
         try:
-            key = bytes.fromhex(key_hex)
-        except ValueError:
-            _error("DES key must be valid hexadecimal.")
-        if len(key) != 8:
-            _error("DES key must be 8 bytes (16 hex characters).")
-        iv_hex = request.iv
-        if mode == "CBC":
-            if iv_hex:
-                try:
-                    iv = bytes.fromhex(iv_hex)
-                except ValueError:
-                    _error("DES IV must be valid hexadecimal.")
-                if len(iv) != 8:
-                    _error("DES IV must be 8 bytes (16 hex chars).")
-            else:
-                iv = b"\x00" * 8
-                iv_hex = iv.hex()
-        else:
-            iv = b""
-            iv_hex = None
-        data = request.message.encode("utf-8")
-        enc = ext.des_encrypt(data, key, mode)
-        # Recompute deterministically when IV was supplied/generated for simulation.
-        if mode == "CBC":
-            from Crypto.Cipher import DES as _DES
-            padded = ext._pad(data, 8)
-            ct = _DES.new(key, _DES.MODE_CBC, bytes.fromhex(iv_hex)).encrypt(padded)
-            enc = {"ciphertext": (bytes.fromhex(iv_hex) + ct).hex(), "ciphertext_only": ct.hex(), "mode": mode, "iv": iv_hex, "round_keys": ext.des_round_keys(key)}
-        steps = [
-            _step("Input message", "Use the submitted plaintext message (UTF-8).", request.message, data.hex()),
-            _step("DES key (hex)", "Use the supplied 8-byte DES key." + (" (default demo key used because none was supplied)" if request.key is None else ""), key_hex, key_hex),
-            _step("Mode and IV", "Select DES mode and IV. CBC uses an IV; ECB does not.", f"mode={mode}, iv={iv_hex or 'none'}", f"mode={mode}, iv={iv_hex or 'none'}"),
-            _step("Key schedule (PC-1, shifts, PC-2)", "Derive 16 round subkeys from the 64-bit key.", key_hex, "16 round keys generated"),
-        ]
-        for i, rk in enumerate(enc["round_keys"], 1):
-            steps.append(_step(f"Round key {i}", "Subkey after PC-1, left shift schedule, and PC-2.", f"round={i}", rk))
-        steps.append(_step("Padding (PKCS#7)", "Pad plaintext to an 8-byte block boundary.", f"{len(data)} bytes", ext._pad(data, 8).hex()))
-        steps.append(_step("Initial/final permutation and Feistel rounds", "DES applies IP, 16 Feistel rounds (F-function with expansion, XOR, S-boxes, P-permutation), then FP. (Round keys shown above.)", f"mode={mode}", "16 rounds executed"))
-        steps.append(_step("Ciphertext (hex)", "Final ciphertext bytes. For CBC this is IV + encrypted blocks (IV also shown separately).", enc.get("ciphertext_only", enc["ciphertext"]), enc["ciphertext"]))
-        return {"algorithm": "des", "steps": steps, "result": enc["ciphertext"]}
+            trace = des_simulation.des_simulation(
+                request.message, request.key, request.mode, request.iv
+            )
+        except ValueError as exc:
+            _error(str(exc))
+        return {"algorithm": "des", **trace}
 
     if algorithm == "aes":
         if request.message is None:
             _error("message is required for AES simulation.")
-        key_hex = request.key or "00112233445566778899aabbccddeeff"
         try:
-            key = bytes.fromhex(key_hex)
-        except ValueError:
-            _error("AES key must be valid hexadecimal.")
-        if len(key) not in (16, 24, 32):
-            _error("AES key must be 16, 24, or 32 bytes.")
-        if request.iv:
-            try:
-                iv = bytes.fromhex(request.iv)
-            except ValueError:
-                _error("AES IV must be valid hexadecimal.")
-            if len(iv) != 16:
-                _error("AES IV must be 16 bytes (32 hex chars).")
-        else:
-            iv = b"\x01" * 16
-        data = request.message.encode("utf-8")
-        from Crypto.Cipher import AES as _AES
-        padded = ext._pad(data, 16)
-        ct = _AES.new(key, _AES.MODE_CBC, iv).encrypt(padded)
-        nr = {16: 10, 24: 12, 32: 14}[len(key)]
-        steps = [
-            _step("Input message", "Use the submitted plaintext message (UTF-8).", request.message, data.hex()),
-            _step("AES key", "Use the supplied AES key." + (" (default demo key used because none was supplied)" if request.key is None else ""), f"{len(key)*8}-bit key", key_hex),
-            _step("IV (CBC)", "AES-CBC uses a 16-byte IV. For reproducible simulation a default IV is used when none is supplied.", request.iv or "(default demo IV)", iv.hex()),
-            _step("Key expansion", f"Expand the {len(key)*8}-bit key into round keys for {nr} rounds.", f"Nk={len(key)//4}, Nr={nr}", f"{nr+1} round keys derived"),
-            _step("Initial round", "AddRoundKey: XOR state with round key 0.", "state XOR round_key[0]", "initial state"),
-        ]
-        for r in range(1, nr):
-            steps.append(_step(f"Round {r}", "SubBytes -> ShiftRows -> MixColumns -> AddRoundKey.", f"round={r}", "state transformed"))
-        steps.append(_step(f"Round {nr} (final)", "SubBytes -> ShiftRows -> AddRoundKey (no MixColumns).", f"round={nr}", "final state"))
-        steps.append(_step("Ciphertext (hex)", "Final ciphertext bytes. Format is IV + encrypted blocks (IV also shown separately).", ct.hex(), (iv + ct).hex()))
-        return {"algorithm": "aes", "steps": steps, "result": (iv + ct).hex()}
+            trace = aes_simulation.aes_simulation(request.message, request.key, request.iv)
+        except ValueError as exc:
+            _error(str(exc))
+        return {"algorithm": "aes", **trace}
 
     if algorithm in ("sha-1", "sha1"):
         if request.message is None:
@@ -478,8 +412,6 @@ def simulate(request: SimulationRequest):
     _error("Supported simulation algorithms: MD5, S-DES, DES, AES, RSA, Diffie-Hellman, SHA-1, SHA-256, DSS/DSA.")
 
 # -------------------- Extended algorithms API --------------------
-from fastapi import UploadFile, File, Form
-from fastapi.responses import Response
 from app.services import extended_algorithms as ext
 import json
 
@@ -694,315 +626,6 @@ def sdes_text_encrypt_api(request: dict):
 def sdes_text_decrypt_api(request: dict):
     try: return {'algorithm':'S-DES','result':algorithms.sdes_decrypt_text(request['ciphertext'],request['key'],request['original_length'])}
     except (KeyError,ValueError,TypeError,UnicodeDecodeError) as e: raise HTTPException(status_code=400,detail=str(e))
-
-def _safe_download_name(name: str, fallback: str = "file") -> str:
-    name = (name or fallback).replace('\\', '/').split('/')[-1].strip()
-    name = ''.join(ch for ch in name if ch not in '\r\n"\\;')
-    return name or fallback
-
-
-@router.post('/api/v1/files/des/encrypt', tags=['File Encryption'])
-async def file_des_encrypt(file: UploadFile = File(...), key: str = Form(...), mode: str = Form('CBC')):
-    """Encrypt an uploaded file with DES and return a downloadable encrypted JSON package."""
-    try:
-        data = await file.read()
-        if file.filename is None and data == b"":
-            raise ValueError("No file uploaded.")
-        # empty file is allowed
-        result = ext.des_encrypt(data, bytes.fromhex(key), mode)
-        original_name = _safe_download_name(file.filename or 'file')
-        payload = {
-            'algorithm': 'DES',
-            'version': 1,
-            'mode': mode.upper(),
-            'original_filename': original_name,
-            'original_size': len(data),
-            'ciphertext': result['ciphertext'],
-            'iv': result.get('iv'),
-            'sha256': ext.sha256(data),
-            'integrity': {'algorithm': 'SHA-256', 'value': ext.sha256(data)}
-        }
-        return Response(
-            content=json.dumps(payload),
-            media_type='application/json',
-            headers={'Content-Disposition': f'attachment; filename="{original_name}.des.json"'}
-        )
-    except (ValueError, TypeError) as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-
-@router.post('/api/v1/files/des/decrypt', tags=['File Encryption'])
-async def file_des_decrypt(file: UploadFile = File(...), key: str = Form(...)):
-    """Decrypt a DES encrypted package and return the original file as a download."""
-    try:
-        raw = await file.read()
-        bundle = json.loads(raw.decode('utf-8'))
-        if not isinstance(bundle, dict):
-            raise ValueError("Encrypted package must be a JSON object.")
-        for field in ('ciphertext', 'mode', 'sha256'):
-            if field not in bundle:
-                raise ValueError(f"Corrupted or incomplete package. Missing field: {field}")
-        data = ext.des_decrypt(bundle['ciphertext'], bytes.fromhex(key), bundle['mode'])
-        expected = bundle.get('sha256') or (bundle.get('integrity') or {}).get('value')
-        if ext.sha256(data) != expected:
-            raise ValueError('Integrity verification failed: decrypted file hash does not match expected SHA-256.')
-        name = _safe_download_name(bundle.get('original_filename', 'decrypted_file'))
-        return Response(
-            content=data,
-            media_type='application/octet-stream',
-            headers={'Content-Disposition': f'attachment; filename="{name}"'}
-        )
-    except UnicodeDecodeError:
-        raise HTTPException(status_code=400, detail="Encrypted package must be a valid UTF-8 JSON file.")
-    except (ValueError, KeyError, json.JSONDecodeError) as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-
-@router.post('/api/v1/files/hybrid/encrypt', tags=['File Encryption'])
-async def file_hybrid_encrypt(file: UploadFile = File(...), public_key_pem: str = Form(None)):
-    """Hybrid encrypt a file (RSA-OAEP + DES-CBC).
-
-    - Generates a random DES session key and encrypts the file with DES.
-    - Encrypts the DES session key with the RSA public key.
-    - Returns a downloadable JSON package. The RSA private key is NEVER stored inside the package.
-    - If no public_key_pem is provided, a demo RSA keypair is generated and the private key is
-      returned separately in the response JSON (not inside 'package').
-    """
-    try:
-        data = await file.read()
-        original_name = _safe_download_name(file.filename or 'file')
-        result = ext.hybrid_encrypt_file(data, original_filename=original_name, rsa_public_key_pem=public_key_pem)
-        package = result['bundle']
-        response_payload = {
-            'package': package,
-            'package_is_downloadable': True,
-            'private_key_pem': result.get('generated_private_key_pem'),
-            'note': result.get('note', 'Private key was not stored in the package. Use your own private key for decryption.')
-        }
-        # Return as downloadable JSON. The private key (if generated) is separate top-level field, not inside package.
-        return Response(
-            content=json.dumps(response_payload),
-            media_type='application/json',
-            headers={'Content-Disposition': f'attachment; filename="{original_name}.hybrid.json"'}
-        )
-    except (ValueError, TypeError) as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-
-@router.post('/api/v1/files/hybrid/decrypt', tags=['File Encryption'])
-async def file_hybrid_decrypt(file: UploadFile = File(...), private_key_pem: str = Form(...)):
-    """Decrypt a hybrid encrypted package using a separately provided RSA private key."""
-    try:
-        raw = await file.read()
-        payload = json.loads(raw.decode('utf-8'))
-        # Accept either {package: {...}} or legacy/direct bundle shape (but without private key).
-        bundle = payload.get('package') if isinstance(payload, dict) and 'package' in payload else payload
-        if not isinstance(bundle, dict):
-            raise ValueError("Encrypted package must be a JSON object.")
-        # Security: do not read private key from package.
-        result = ext.hybrid_decrypt_file(bundle, private_key_pem=private_key_pem)
-        name = _safe_download_name(result['original_filename'])
-        return Response(
-            content=result['data'],
-            media_type='application/octet-stream',
-            headers={
-                'Content-Disposition': f'attachment; filename="{name}"',
-                'X-Integrity-Verified': 'true',
-                'X-SHA256': result['sha256']
-            }
-        )
-    except UnicodeDecodeError:
-        raise HTTPException(status_code=400, detail="Encrypted package must be a valid UTF-8 JSON file.")
-    except (ValueError, KeyError, json.JSONDecodeError) as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-@router.post('/api/v1/files/hash', tags=['File Encryption'])
-async def file_hash(file: UploadFile = File(...), algorithm: str = Form('sha256')):
-    """Compute MD5/SHA-1/SHA-256 hash of an uploaded file (binary safe)."""
-    try:
-        data = await file.read()
-        algo = algorithm.lower().strip().replace('-', '')
-        name = _safe_download_name(file.filename or 'file')
-        if algo == 'md5':
-            digest = algorithms.md5(data)
-            full_name = 'MD5'
-            length = 32
-        elif algo in ('sha1', 'sha'):
-            digest = sha1(data)
-            full_name = 'SHA-1'
-            length = 40
-        elif algo in ('sha256',):
-            digest = sha256(data)
-            full_name = 'SHA-256'
-            length = 64
-        else:
-            raise ValueError('Unsupported hash algorithm. Use md5, sha1, or sha256.')
-        return {
-            'algorithm': full_name,
-            'filename': name,
-            'size': len(data),
-            'hash': digest,
-            'hash_length': length
-        }
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-
-def _file_hash_value(data: bytes, algo: str):
-    algo = algo.lower().strip().replace('-', '')
-    if algo == 'md5':
-        return 'MD5', algorithms.md5(data)
-    if algo in ('sha1', 'sha'):
-        return 'SHA-1', sha1(data)
-    return 'SHA-256', sha256(data)
-
-
-@router.post('/api/v1/files/encrypt-authenticated', tags=['File Encryption'])
-async def file_encrypt_authenticated(
-    file: UploadFile = File(...),
-    encryption: str = Form('des'),
-    key: str = Form(None),
-    mode: str = Form('CBC'),
-    hash_algorithm: str = Form('sha256'),
-    hash_target: str = Form('plaintext'),
-    sign: bool = Form(False)
-):
-    """Encrypt+Hash/Sign file mode (e.g., Encrypt-then-MAC style).
-
-    - encryption: 'des' or 'hybrid'
-    - hash_target: 'plaintext' (hash before encryption) or 'ciphertext' (Encrypt-then-Hash)
-    - sign=True adds an educational DSS signature over the selected hash digest string.
-    - For DES, provide `key` (16 hex chars). For hybrid, provide RSA `public_key_pem` in `key`
-      or omit it to generate a demo keypair (private key returned separately, never bundled).
-    """
-    try:
-        data = await file.read()
-        name = _safe_download_name(file.filename or 'file')
-        enc = encryption.lower().strip()
-        hash_name, digest = _file_hash_value(data if hash_target == 'plaintext' else b'', hash_algorithm)
-
-        package = {
-            'algorithm': f'{enc.upper()}+{hash_name}',
-            'mode': 'encrypt-authenticated',
-            'original_filename': name,
-            'original_size': len(data),
-            'encryption': enc,
-            'hash_algorithm': hash_name,
-            'hash_target': hash_target,
-            'hash': digest,
-            'integrity': {'algorithm': hash_name, 'value': digest, 'target': hash_target}
-        }
-        response_payload = {'package': package}
-        private_pem = None
-
-        if enc == 'des':
-            key_bytes = bytes.fromhex(str(key or ''))
-            if len(key_bytes) != 8:
-                raise ValueError('DES key must be exactly 8 bytes (16 hex chars).')
-            result = ext.des_encrypt(data, key_bytes, mode.upper())
-            package.update({'ciphertext': result['ciphertext'], 'iv': result.get('iv'), 'des_mode': mode.upper()})
-            if hash_target != 'plaintext':
-                hash_name, digest = _file_hash_value(bytes.fromhex(result['ciphertext']), hash_algorithm)
-                package.update({'hash_algorithm': hash_name, 'hash': digest,
-                                'integrity': {'algorithm': hash_name, 'value': digest, 'target': 'ciphertext'}})
-        elif enc == 'hybrid':
-            hybrid = ext.hybrid_encrypt_file(data, original_filename=name, rsa_public_key_pem=(key or None))
-            bundle = hybrid['bundle']
-            private_pem = hybrid.get('generated_private_key_pem')
-            package.update({
-                'ciphertext': bundle['ciphertext'],
-                'encrypted_key': bundle['encrypted_key'],
-                'iv': bundle.get('iv'),
-                'rsa_public_key': bundle.get('public_key')
-            })
-            if hash_target != 'plaintext':
-                hash_name, digest = _file_hash_value(bytes.fromhex(bundle['ciphertext']), hash_algorithm)
-                package.update({'hash_algorithm': hash_name, 'hash': digest,
-                                'integrity': {'algorithm': hash_name, 'value': digest, 'target': 'ciphertext'}})
-            if private_pem:
-                response_payload['note'] = hybrid.get('note', 'Private key returned separately; never inside package.')
-        else:
-            raise ValueError('Unsupported encryption mode. Use des or hybrid.')
-
-        if sign:
-            keys = algorithms.dss_keygen()
-            signature = algorithms.dss_sign(package['hash'], keys['private_key'])
-            package['signature'] = signature.hex()
-            package['dss_public_key'] = keys['public_key']
-            response_payload['dss_private_key'] = keys['private_key']
-
-        response_payload['private_key_pem'] = private_pem
-        return Response(
-            content=json.dumps(response_payload),
-            media_type='application/json',
-            headers={'Content-Disposition': f'attachment; filename="{name}.auth.json"'}
-        )
-    except (ValueError, TypeError) as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-
-@router.post('/api/v1/files/decrypt-authenticated', tags=['File Encryption'])
-async def file_decrypt_authenticated(
-    file: UploadFile = File(...),
-    key: str = Form(None),
-    private_key_pem: str = Form(None)
-):
-    """Decrypt an Encrypt+Hash/Sign package with integrity verification before returning the file."""
-    try:
-        raw = await file.read()
-        payload = json.loads(raw.decode('utf-8'))
-        package = payload.get('package') if isinstance(payload, dict) and 'package' in payload else payload
-        if not isinstance(package, dict):
-            raise ValueError('Encrypted package must be a JSON object.')
-        for field in ('ciphertext', 'encryption', 'hash', 'integrity'):
-            if field not in package:
-                raise ValueError(f'Corrupted or incomplete package. Missing field: {field}')
-
-        enc = str(package.get('encryption', '')).lower()
-        hash_target = package.get('hash_target') or package.get('integrity', {}).get('target', 'plaintext')
-
-        # Verify signature if present (educational DSS).
-        if 'signature' in package:
-            signature = bytes.fromhex(package['signature'])
-            ok = algorithms.dss_verify(
-                package['hash'], signature, package['dss_public_key']
-            )
-            if not ok:
-                raise ValueError('DSS signature verification failed.')
-
-        if enc == 'des':
-            key_bytes = bytes.fromhex(str(key or ''))
-            if len(key_bytes) != 8:
-                raise ValueError('DES key must be exactly 8 bytes (16 hex chars).')
-            data = ext.des_decrypt(package['ciphertext'], key_bytes, package.get('des_mode', 'CBC'))
-        elif enc == 'hybrid':
-            if not private_key_pem:
-                raise ValueError('private_key_pem is required for hybrid decryption.')
-            result = ext.hybrid_decrypt_file(package, private_key_pem=private_key_pem)
-            data = result['data']
-        else:
-            raise ValueError('Unsupported encryption mode in package.')
-
-        target_data = data if hash_target == 'plaintext' else bytes.fromhex(package['ciphertext'])
-        _, actual = _file_hash_value(target_data, package.get('hash_algorithm', 'sha256'))
-        if actual != package['hash']:
-            raise ValueError('Integrity verification failed: hash mismatch.')
-
-        name = _safe_download_name(package.get('original_filename', 'decrypted_file'))
-        return Response(
-            content=data,
-            media_type='application/octet-stream',
-            headers={
-                'Content-Disposition': f'attachment; filename="{name}"',
-                'X-Integrity-Verified': 'true',
-                'X-Hash-Algorithm': package.get('hash_algorithm', 'SHA-256')
-            }
-        )
-    except UnicodeDecodeError:
-        raise HTTPException(status_code=400, detail='Encrypted package must be a valid UTF-8 JSON file.')
-    except (ValueError, KeyError, TypeError, json.JSONDecodeError) as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
 
 @router.post('/api/v1/hash/sha1', tags=['Hashing'])
 def sha1_api(request: dict):

@@ -15,12 +15,6 @@ def sign(message, private_key):
 
 def verify(signature, message, public_key):
     try:
-        verification = public_key.verify(signature, message)
-
-        if verification:
-            return True
-        else:
-            return False
-
-    except BadSignatureError:
+        return bool(public_key.verify(signature, message))
+    except (BadSignatureError, TypeError, ValueError):
         return False

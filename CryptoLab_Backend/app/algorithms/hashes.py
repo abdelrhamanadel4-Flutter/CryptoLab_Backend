@@ -81,17 +81,11 @@ def _md5_core(message, on_round=None):
             # بنحدث قيم a و b و c و d بعد كل Round
             # وبنعمل Left Rotation للقيمة f بمقدار محدد
             a, d, c, b = d, c, b, (b + _rol(f, _MD5_S[i])) & _MASK
+            if on_round and (i + 1) % 16 == 0:
+                on_round(block_number, (i + 1) // 16, a, b, c, d)
 
-          
+        state = [(x + y) & _MASK for x, y in zip(state, (a, b, c, d))]
 
-    new_state = []
-
-    for i in range(4):
-     result = (state[i] + (a, b, c, d)[i]) & _MASK
-     new_state.append(result)
-    state = new_state
-
-  
     return struct.pack("<4I", *state).hex()
 
 
@@ -117,14 +111,9 @@ def _sha1_core(message, on_round=None):
             else:
                 f, k = b ^ c ^ d, 0xCA62C1D6
             a, b, c, d, e = (_rol(a, 5) + f + e + k + words[i]) & _MASK, a, _rol(b, 30), c, d
-           
-        new_state = []
-        values = (a, b, c, d, e)
-
-        for i in range(5):
-         result = (state[i] + values[i]) & _MASK
-         new_state.append(result)
-        state = new_state
+            if on_round and (i + 1) % 20 == 0:
+                on_round(block_number, (i + 1) // 20, a, b, c, d, e)
+        state = [(x + y) & _MASK for x, y in zip(state, (a, b, c, d, e))]
     return struct.pack(">5I", *state).hex()
 
 

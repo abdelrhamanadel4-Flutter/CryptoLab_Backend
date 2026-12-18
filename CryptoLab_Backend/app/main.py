@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes import router as api_router
+from app.api.file_routes import router as file_api_router
 
 app = FastAPI(
     title="CryptoLab API",
@@ -23,6 +24,7 @@ app.add_middleware(
 )
 
 app.include_router(api_router)
+app.include_router(file_api_router)
 
 
 @app.get("/", tags=["General"])

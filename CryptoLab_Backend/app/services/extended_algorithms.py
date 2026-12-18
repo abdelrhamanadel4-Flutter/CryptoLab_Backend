@@ -1,130 +1,30 @@
-"""Extended educational algorithms for CryptoLab. DES/AES use PyCryptodome primitives."""
+"""Extended educational algorithms for CryptoLab. DES is implemented in app.algorithms.des; AES uses PyCryptodome."""
 import hashlib, json, secrets
-from Crypto.Cipher import DES, AES, PKCS1_OAEP
-from Crypto.PublicKey import RSA
-from Crypto.Random import get_random_bytes
-
-# DES key schedule tables (FIPS 46-3)
-PC1 = [57,49,41,33,25,17,9,1,58,50,42,34,26,18,10,2,59,51,43,35,27,19,11,3,60,52,44,36,63,55,47,39,31,23,15,7,62,54,46,38,30,22,14,6,61,53,45,37,29,21,13,5,28,20,12,4]
-PC2 = [14,17,11,24,1,5,3,28,15,6,21,10,23,19,12,4,26,8,16,7,27,20,13,2,41,52,31,37,47,55,30,40,51,45,33,48,44,49,39,56,34,53,46,42,50,36,29,32]
-SHIFTS = [1,1,2,2,2,2,2,2,1,2,2,2,2,2,2,1]
+from app.algorithms import aes as aes_algorithm
+from app.algorithms import des as des_algorithm
+from app.simulation.pipeline_trace import PipelineTrace
 
 def des_round_keys(key: bytes):
-    if len(key) != 8: raise ValueError('DES key must be exactly 8 bytes.')
-    bits = ''.join(f'{b:08b}' for b in key)
-    perm = ''.join(bits[i-1] for i in PC1)
-    c,d=perm[:28],perm[28:]
-    keys=[]
-    for shift in SHIFTS:
-        c,d=c[shift:]+c[:shift],d[shift:]+d[:shift]
-        cd=c+d
-        keys.append(''.join(cd[i-1] for i in PC2))
-    return keys
+    return des_algorithm.round_keys(key)
 
 def _pad(data, block):
-    n=block-len(data)%block
-    return data+bytes([n])*n
+    return aes_algorithm._pad(data, block)
 
 def _unpad(data, block):
-    if not data or len(data)%block: raise ValueError('Invalid padded data.')
-    n=data[-1]
-    if n<1 or n>block or data[-n:] != bytes([n])*n: raise ValueError('Invalid padding or wrong key.')
-    return data[:-n]
+    return aes_algorithm._unpad(data, block)
 
-def des_encrypt(data: bytes, key: bytes, mode='CBC'):
-    if len(key) != 8:
-        raise ValueError('DES key must be 8 bytes (16 hex characters).')
-    mode = str(mode).upper()
-    padded = _pad(data, 8)
-    if mode == 'CBC':
-        iv = get_random_bytes(8)
-        encrypted = DES.new(key, DES.MODE_CBC, iv).encrypt(padded)
-        # Canonical format: ciphertext = IV + encrypted blocks (hex). IV is also returned separately.
-        return {'ciphertext': (iv + encrypted).hex(), 'ciphertext_only': encrypted.hex(), 'mode': mode, 'iv': iv.hex(), 'round_keys': des_round_keys(key)}
-    if mode == 'ECB':
-        encrypted = DES.new(key, DES.MODE_ECB).encrypt(padded)
-        return {'ciphertext': encrypted.hex(), 'ciphertext_only': encrypted.hex(), 'mode': mode, 'iv': None, 'round_keys': des_round_keys(key)}
-    raise ValueError('DES mode must be ECB or CBC.')
+def des_encrypt(data: bytes, key: bytes, mode='CBC', iv=None):
+    return des_algorithm.encrypt(data, key, mode, iv=iv)
+
 
 def des_decrypt(ciphertext_hex, key: bytes, mode='CBC', iv_hex=None):
-    if len(key) != 8:
-        raise ValueError('DES key must be 8 bytes (16 hex characters).')
-    try:
-        raw = bytes.fromhex(str(ciphertext_hex).strip())
-    except ValueError as exc:
-        raise ValueError('Ciphertext must be valid hexadecimal.') from exc
-    mode = str(mode).upper()
-    iv = None
-    if iv_hex:
-        try:
-            iv = bytes.fromhex(str(iv_hex).strip())
-        except ValueError as exc:
-            raise ValueError('IV must be valid hexadecimal.') from exc
+    return des_algorithm.decrypt(ciphertext_hex, key, mode, iv_hex=iv_hex)
 
-    if mode == 'CBC':
-        if iv is not None:
-            if len(iv) != 8:
-                raise ValueError('DES-CBC IV must be 8 bytes (16 hex chars).')
-            # Accept either ciphertext-only + iv, or full ciphertext that already includes iv prefix.
-            if len(raw) >= 16 and len(raw) % 8 == 0 and raw[:8] == iv:
-                encrypted = raw[8:]
-            else:
-                encrypted = raw
-        else:
-            if len(raw) < 16 or len(raw) % 8 != 0:
-                raise ValueError('Invalid DES-CBC ciphertext.')
-            iv, encrypted = raw[:8], raw[8:]
-        if len(encrypted) == 0 or len(encrypted) % 8 != 0:
-            raise ValueError('Invalid DES-CBC ciphertext length.')
-        plain = DES.new(key, DES.MODE_CBC, iv).decrypt(encrypted)
-    elif mode == 'ECB':
-        if not raw or len(raw) % 8 != 0:
-            raise ValueError('Invalid DES-ECB ciphertext.')
-        plain = DES.new(key, DES.MODE_ECB).decrypt(raw)
-    else:
-        raise ValueError('DES mode must be ECB or CBC.')
-    try:
-        return _unpad(plain, 8)
-    except ValueError as exc:
-        raise ValueError('Invalid padding or wrong key/mode/IV.') from exc
-
-def aes_encrypt(data: bytes, key: bytes):
-    if len(key) not in (16, 24, 32):
-        raise ValueError('AES key must be 16, 24, or 32 bytes.')
-    iv = get_random_bytes(16)
-    encrypted = AES.new(key, AES.MODE_CBC, iv).encrypt(_pad(data, 16))
-    # Canonical format: ciphertext = IV + encrypted blocks (hex). IV is also returned separately.
-    return {'ciphertext': (iv + encrypted).hex(), 'ciphertext_only': encrypted.hex(), 'iv': iv.hex(), 'mode': 'CBC', 'key_size': len(key) * 8}
+def aes_encrypt(data: bytes, key: bytes, iv=None):
+    return aes_algorithm.encrypt(data, key, iv=iv)
 
 def aes_decrypt(ciphertext_hex, key: bytes, iv_hex=None):
-    if len(key) not in (16, 24, 32):
-        raise ValueError('AES key must be 16, 24, or 32 bytes.')
-    try:
-        raw = bytes.fromhex(str(ciphertext_hex).strip())
-    except ValueError as exc:
-        raise ValueError('Ciphertext must be valid hexadecimal.') from exc
-    iv = None
-    if iv_hex:
-        try:
-            iv = bytes.fromhex(str(iv_hex).strip())
-        except ValueError as exc:
-            raise ValueError('IV must be valid hexadecimal.') from exc
-        if len(iv) != 16:
-            raise ValueError('AES-CBC IV must be 16 bytes (32 hex chars).')
-        if len(raw) >= 32 and len(raw) % 16 == 0 and raw[:16] == iv:
-            encrypted = raw[16:]
-        else:
-            encrypted = raw
-    else:
-        if len(raw) < 32 or len(raw) % 16 != 0:
-            raise ValueError('Invalid AES ciphertext.')
-        iv, encrypted = raw[:16], raw[16:]
-    if len(encrypted) == 0 or len(encrypted) % 16 != 0:
-        raise ValueError('Invalid AES ciphertext length.')
-    try:
-        return _unpad(AES.new(key, AES.MODE_CBC, iv).decrypt(encrypted), 16)
-    except ValueError as exc:
-        raise ValueError('Invalid padding or wrong key/IV.') from exc
+    return aes_algorithm.decrypt(ciphertext_hex, key, iv_hex=iv_hex)
 
 def sha256(data: bytes):
     """Compatibility wrapper around the educational shared SHA-256."""
@@ -277,15 +177,12 @@ def run_pipeline(data, steps: list):
 
     context = {}
     current_bytes = _pipeline_input_to_bytes(data)
-    current_display = data if isinstance(data, str) else _bytes_preview(current_bytes)
-    history = []
+    trace = PipelineTrace()
 
     for index, step in enumerate(steps, 1):
         algo = step["algorithm"]
         op = step["operation"]
         input_preview = _bytes_preview(current_bytes)
-        status = "ok"
-        error = None
         output_display = None
         metadata = {"operation": op}
 
@@ -459,144 +356,23 @@ def run_pipeline(data, steps: list):
                 raise ValueError(f"Unsupported pipeline algorithm: {algo}")
 
         except Exception as exc:
-            status = "error"
             error = str(exc)
-            history.append({
-                "step": index,
-                "algorithm": algo,
-                "operation": op,
-                "status": status,
-                "input": input_preview,
-                "output": None,
-                "error": error,
-                "metadata": metadata,
-            })
-            return {
-                "ok": False,
-                "status": "failed",
-                "result": None,
-                "final_output": None,
-                "failed_step": index,
-                "error": error,
-                "intermediate_results": history,
-                "steps": history,
-                "context": {k: v for k, v in context.items() if k != "rsa_private_key"},
-            }
+            return trace.record_failure(index, algo, op, input_preview, error, metadata, context)
 
-        history.append({
-            "step": index,
-            "algorithm": algo,
-            "operation": op,
-            "status": status,
-            "input": input_preview,
-            "output": output_display,
-            "error": error,
-            "metadata": metadata,
-        })
+        trace.record_success(index, algo, op, input_preview, output_display, metadata)
 
-    final_output = _bytes_preview(current_bytes)
-    # Preserve old "result" key for backward compatibility (was hex of current bytes)
-    legacy_result = current_bytes.hex()
-    return {
-        "ok": True,
-        "status": "completed",
-        "result": legacy_result,
-        "final_output": final_output,
-        "final_output_hex": current_bytes.hex(),
-        "intermediate_results": history,
-        "steps": history,
-        "context": {k: v for k, v in context.items() if k != "rsa_private_key"},
-    }
+    return trace.completed_result(current_bytes, _bytes_preview(current_bytes), context)
 
 def _safe_filename(name: str, fallback: str = "file") -> str:
-    """Prevent path traversal and unsafe header characters."""
-    name = (name or fallback).replace("\\", "/").split("/")[-1].strip()
-    name = "".join(ch for ch in name if ch not in "\r\n\t\";" and ord(ch) >= 32)
-    name = name.strip(". ") or fallback
-    return name[:255]
+    from app.services.file_encryption import _safe_filename as safe_filename
+    return safe_filename(name, fallback)
 
 
 def hybrid_encrypt_file(data: bytes, original_filename: str = "file", rsa_public_key_pem: str | None = None):
-    """Hybrid encrypt: DES-CBC encrypts file bytes; RSA-OAEP encrypts DES session key.
-
-    SECURITY: The RSA private key is NEVER stored in the package.
-    """
-    if not isinstance(data, (bytes, bytearray)):
-        raise ValueError("File data must be bytes.")
-    des_key = get_random_bytes(8)
-    encrypted = des_encrypt(bytes(data), des_key, 'CBC')
-
-    if rsa_public_key_pem:
-        try:
-            rsa_key = RSA.import_key(rsa_public_key_pem)
-        except Exception as exc:
-            raise ValueError(f"Invalid RSA public key: {exc}")
-    else:
-        # Educational convenience: generate a keypair but DO NOT store private key in package.
-        # Caller must capture the returned private key separately.
-        rsa_key = RSA.generate(2048)
-
-    wrapped = PKCS1_OAEP.new(rsa_key.publickey()).encrypt(des_key)
-    bundle = {
-        'algorithm': 'RSA-OAEP+DES-CBC',
-        'version': 2,
-        'original_filename': _safe_filename(original_filename),
-        'original_size': len(data),
-        'ciphertext': encrypted['ciphertext'],
-        'mode': 'CBC',
-        'iv': encrypted.get('iv'),
-        'encrypted_key': wrapped.hex(),
-        'public_key': rsa_key.publickey().export_key().decode(),
-        'sha256': sha256(bytes(data)),
-        'integrity': {'algorithm': 'SHA-256', 'value': sha256(bytes(data))}
-    }
-    # Return private key separately ONLY when server generated it (for demo workflow).
-    # Never include it in the bundle.
-    result = {'bundle': bundle}
-    if not rsa_public_key_pem:
-        result['generated_private_key_pem'] = rsa_key.export_key().decode()
-        result['note'] = (
-            'A demo RSA key pair was generated. The private key is returned separately and must NOT '
-            'be stored inside the encrypted package. Save it securely for decryption.'
-        )
-    return result
+    from app.services.file_encryption import hybrid_encrypt_file as encrypt_file
+    return encrypt_file(data, original_filename, rsa_public_key_pem)
 
 
 def hybrid_decrypt_file(bundle: dict, private_key_pem: str):
-    """Decrypt hybrid package. Private key must be provided separately."""
-    if not isinstance(bundle, dict):
-        raise ValueError("Encrypted package must be a JSON object.")
-    if not private_key_pem:
-        raise ValueError("RSA private key is required for hybrid decryption.")
-    try:
-        private = RSA.import_key(private_key_pem)
-    except Exception as exc:
-        raise ValueError(f"Invalid RSA private key: {exc}")
-
-    required = ['ciphertext', 'encrypted_key', 'sha256']
-    missing = [k for k in required if k not in bundle]
-    if missing:
-        raise ValueError(f"Corrupted or incomplete package. Missing fields: {', '.join(missing)}")
-
-    try:
-        key = PKCS1_OAEP.new(private).decrypt(bytes.fromhex(bundle['encrypted_key']))
-    except Exception as exc:
-        raise ValueError(f"Failed to decrypt DES session key with provided RSA private key: {exc}")
-
-    try:
-        data = des_decrypt(bundle['ciphertext'], key, bundle.get('mode', 'CBC'))
-    except Exception as exc:
-        raise ValueError(f"Failed to decrypt file data: {exc}")
-
-    expected = bundle.get('sha256') or (bundle.get('integrity') or {}).get('value')
-    if not expected:
-        raise ValueError("Encrypted package is missing SHA-256 integrity metadata.")
-    actual = sha256(data)
-    if actual != expected:
-        raise ValueError('Integrity verification failed: decrypted file hash does not match expected SHA-256.')
-    return {
-        'data': data,
-        'original_filename': _safe_filename(bundle.get('original_filename', 'decrypted_file')),
-        'integrity_verified': True,
-        'sha256': actual,
-    }
+    from app.services.file_encryption import hybrid_decrypt_file as decrypt_file
+    return decrypt_file(bundle, private_key_pem)

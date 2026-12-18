@@ -23,12 +23,18 @@ def dss_keygen():
 
 
 def dss_sign(message, private_key):
-    signing_key = SigningKey.from_pem(private_key)
+    try:
+        signing_key = SigningKey.from_pem(private_key)
+    except Exception as exc:
+        raise ValueError("Invalid DSS private key PEM.") from exc
     return dss_algorithm.sign(_dss_message_bytes(message), signing_key)
 
 
 def dss_verify(message, signature, public_key):
-    verifying_key = VerifyingKey.from_pem(public_key)
+    try:
+        verifying_key = VerifyingKey.from_pem(public_key)
+    except Exception as exc:
+        raise ValueError("Invalid DSS public key PEM.") from exc
     return dss_algorithm.verify(signature, _dss_message_bytes(message), verifying_key)
 
 
