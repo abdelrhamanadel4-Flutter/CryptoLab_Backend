@@ -1,4 +1,4 @@
-from app.algorithms.hashes import md5, sha1, sha256
+from app.algorithms.hashes import md5, sha1
 from ecdsa import SigningKey, VerifyingKey
 
 from app.algorithms import dss as dss_algorithm

@@ -1,4 +1,4 @@
-"""Educational MD5, SHA-1 and SHA-256 implementations with optional traces.
+"""Educational MD5 and SHA-1 implementations with optional traces.
 
 These algorithms are provided for learning and compatibility demonstrations.
 Do not use MD5 or SHA-1 for security-sensitive applications.
@@ -13,11 +13,6 @@ _MASK = 0xFFFFFFFF
 def _rol(value, amount):
     value &= _MASK
     return ((value << amount) | (value >> (32 - amount))) & _MASK
-
-
-def _ror(value, amount):
-    value &= _MASK
-    return ((value >> amount) | (value << (32 - amount))) & _MASK
 
 
 def _to_bytes(message):
@@ -121,47 +116,4 @@ def sha1(message, on_round=None):
     return _sha1_core(message, on_round)
 
 
-def _root_bits(n, root):
-    x, target = 0, n << (32 * root)
-    for bit in range(40, -1, -1):
-        candidate = x | (1 << bit)
-        if candidate**root <= target:
-            x = candidate
-    return x & _MASK
-
-
-_PRIMES = [p for p in range(2, 312) if all(p % q for q in range(2, p))]
-_SHA256_H = [_root_bits(p, 2) for p in _PRIMES[:8]]
-_SHA256_K = [_root_bits(p, 3) for p in _PRIMES[:64]]
-
-
-def _sha256_core(message, on_round=None):
-    data = _pad(_to_bytes(message), "big")
-    state = list(_SHA256_H)
-    for block_number, offset in enumerate(range(0, len(data), 64), 1):
-        words = list(struct.unpack_from(">16I", data, offset))
-        for i in range(16, 64):
-            x, y = words[i - 15], words[i - 2]
-            s0 = _ror(x, 7) ^ _ror(x, 18) ^ (x >> 3)
-            s1 = _ror(y, 17) ^ _ror(y, 19) ^ (y >> 10)
-            words.append((words[i - 16] + s0 + words[i - 7] + s1) & _MASK)
-        a, b, c, d, e, f, g, h = state
-        for i in range(64):
-            big1 = _ror(e, 6) ^ _ror(e, 11) ^ _ror(e, 25)
-            choose = (e & f) ^ (~e & g)
-            t1 = (h + big1 + choose + _SHA256_K[i] + words[i]) & _MASK
-            big0 = _ror(a, 2) ^ _ror(a, 13) ^ _ror(a, 22)
-            majority = (a & b) ^ (a & c) ^ (b & c)
-            t2 = (big0 + majority) & _MASK
-            a, b, c, d, e, f, g, h = (t1 + t2) & _MASK, a, b, c, (d + t1) & _MASK, e, f, g
-            if on_round and (i + 1) % 16 == 0:
-                on_round(block_number, (i + 1) // 16, a, b, c, d, e, f, g, h)
-        state = [(x + y) & _MASK for x, y in zip(state, (a, b, c, d, e, f, g, h))]
-    return struct.pack(">8I", *state).hex()
-
-
-def sha256(message, on_round=None):
-    return _sha256_core(message, on_round)
-
-
-HASHES = {"MD5": md5, "SHA-1": sha1, "SHA-256": sha256}
+HASHES = {"MD5": md5, "SHA-1": sha1}

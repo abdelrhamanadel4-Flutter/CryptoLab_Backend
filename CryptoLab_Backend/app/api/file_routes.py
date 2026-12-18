@@ -3,7 +3,6 @@ import json
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 
-from app.algorithms.hashes import sha1, sha256
 from app.services import algorithms
 from app.services import extended_algorithms as ext
 from app.services import file_encryption
@@ -16,7 +15,12 @@ def _safe_download_name(name: str, fallback: str = "file") -> str:
 
 
 @router.post('/api/v1/files/des/encrypt', tags=['File Encryption'])
-async def file_des_encrypt(file: UploadFile = File(...), key: str = Form(...), mode: str = Form('CBC')):
+async def file_des_encrypt(
+    file: UploadFile = File(...),
+    key: str = Form(...),
+    mode: str = Form('CBC'),
+    hash_algorithm: str = Form('sha1'),
+):
     """Encrypt an uploaded file with DES and return a downloadable encrypted JSON package."""
     try:
         data = await file.read()
@@ -25,6 +29,7 @@ async def file_des_encrypt(file: UploadFile = File(...), key: str = Form(...), m
         # empty file is allowed
         result = ext.des_encrypt(data, bytes.fromhex(key), mode)
         original_name = _safe_download_name(file.filename or 'file')
+        hash_name, digest = file_encryption.hash_file_data(data, hash_algorithm)
         payload = {
             'algorithm': 'DES',
             'version': 1,
@@ -33,8 +38,9 @@ async def file_des_encrypt(file: UploadFile = File(...), key: str = Form(...), m
             'original_size': len(data),
             'ciphertext': result['ciphertext'],
             'iv': result.get('iv'),
-            'sha256': ext.sha256(data),
-            'integrity': {'algorithm': 'SHA-256', 'value': ext.sha256(data)}
+            'hash_algorithm': hash_name,
+            'hash': digest,
+            'integrity': {'algorithm': hash_name, 'value': digest}
         }
         return Response(
             content=json.dumps(payload),
@@ -53,13 +59,23 @@ async def file_des_decrypt(file: UploadFile = File(...), key: str = Form(...)):
         bundle = json.loads(raw.decode('utf-8'))
         if not isinstance(bundle, dict):
             raise ValueError("Encrypted package must be a JSON object.")
-        for field in ('ciphertext', 'mode', 'sha256'):
+        for field in ('ciphertext', 'mode'):
             if field not in bundle:
                 raise ValueError(f"Corrupted or incomplete package. Missing field: {field}")
-        data = ext.des_decrypt(bundle['ciphertext'], bytes.fromhex(key), bundle['mode'])
-        expected = bundle.get('sha256') or (bundle.get('integrity') or {}).get('value')
-        if ext.sha256(data) != expected:
-            raise ValueError('Integrity verification failed: decrypted file hash does not match expected SHA-256.')
+        data = ext.des_decrypt(
+            bundle['ciphertext'], bytes.fromhex(key), bundle['mode'],
+            iv_hex=bundle.get('iv'),
+        )
+        integrity = bundle.get('integrity') or {}
+        expected = bundle.get('hash') or bundle.get('sha256') or integrity.get('value')
+        hash_algorithm = bundle.get('hash_algorithm') or integrity.get('algorithm')
+        if not hash_algorithm and 'sha256' in bundle:
+            hash_algorithm = 'sha256'
+        if not expected or not hash_algorithm:
+            raise ValueError('Encrypted package is missing file integrity metadata.')
+        _, actual = file_encryption.hash_file_data(data, hash_algorithm, allow_legacy=True)
+        if actual != expected:
+            raise ValueError('Integrity verification failed: decrypted file hash does not match the package.')
         name = _safe_download_name(bundle.get('original_filename', 'decrypted_file'))
         return Response(
             content=data,
@@ -73,7 +89,11 @@ async def file_des_decrypt(file: UploadFile = File(...), key: str = Form(...)):
 
 
 @router.post('/api/v1/files/hybrid/encrypt', tags=['File Encryption'])
-async def file_hybrid_encrypt(file: UploadFile = File(...), public_key_pem: str = Form(None)):
+async def file_hybrid_encrypt(
+    file: UploadFile = File(...),
+    public_key_pem: str = Form(None),
+    hash_algorithm: str = Form('sha1'),
+):
     """Hybrid encrypt a file (RSA-OAEP + DES-CBC).
 
     - Generates a random DES session key and encrypts the file with DES.
@@ -85,7 +105,10 @@ async def file_hybrid_encrypt(file: UploadFile = File(...), public_key_pem: str 
     try:
         data = await file.read()
         original_name = _safe_download_name(file.filename or 'file')
-        result = file_encryption.hybrid_encrypt_file(data, original_filename=original_name, rsa_public_key_pem=public_key_pem)
+        result = file_encryption.hybrid_encrypt_file(
+            data, original_filename=original_name,
+            rsa_public_key_pem=public_key_pem, hash_algorithm=hash_algorithm,
+        )
         package = result['bundle']
         response_payload = {
             'package': package,
@@ -122,7 +145,8 @@ async def file_hybrid_decrypt(file: UploadFile = File(...), private_key_pem: str
             headers={
                 'Content-Disposition': f'attachment; filename="{name}"',
                 'X-Integrity-Verified': 'true',
-                'X-SHA256': result['sha256']
+                'X-Hash-Algorithm': result['hash_algorithm'],
+                'X-Integrity-Hash': result['hash']
             }
         )
     except UnicodeDecodeError:
@@ -131,44 +155,25 @@ async def file_hybrid_decrypt(file: UploadFile = File(...), private_key_pem: str
         raise HTTPException(status_code=400, detail=str(e))
 
 @router.post('/api/v1/files/hash', tags=['File Encryption'])
-async def file_hash(file: UploadFile = File(...), algorithm: str = Form('sha256')):
-    """Compute MD5/SHA-1/SHA-256 hash of an uploaded file (binary safe)."""
+async def file_hash(file: UploadFile = File(...), algorithm: str = Form('sha1')):
+    """Compute an MD5 or SHA-1 digest of an uploaded file."""
     try:
         data = await file.read()
-        algo = algorithm.lower().strip().replace('-', '')
         name = _safe_download_name(file.filename or 'file')
-        if algo == 'md5':
-            digest = algorithms.md5(data)
-            full_name = 'MD5'
-            length = 32
-        elif algo in ('sha1', 'sha'):
-            digest = sha1(data)
-            full_name = 'SHA-1'
-            length = 40
-        elif algo in ('sha256',):
-            digest = sha256(data)
-            full_name = 'SHA-256'
-            length = 64
-        else:
-            raise ValueError('Unsupported hash algorithm. Use md5, sha1, or sha256.')
+        full_name, digest = file_encryption.hash_file_data(data, algorithm)
         return {
             'algorithm': full_name,
             'filename': name,
             'size': len(data),
             'hash': digest,
-            'hash_length': length
+            'hash_length': len(digest)
         }
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
 def _file_hash_value(data: bytes, algo: str):
-    algo = algo.lower().strip().replace('-', '')
-    if algo == 'md5':
-        return 'MD5', algorithms.md5(data)
-    if algo in ('sha1', 'sha'):
-        return 'SHA-1', sha1(data)
-    return 'SHA-256', sha256(data)
+    return file_encryption.hash_file_data(data, algo)
 
 
 @router.post('/api/v1/files/encrypt-authenticated', tags=['File Encryption'])
@@ -177,7 +182,7 @@ async def file_encrypt_authenticated(
     encryption: str = Form('des'),
     key: str = Form(None),
     mode: str = Form('CBC'),
-    hash_algorithm: str = Form('sha256'),
+    hash_algorithm: str = Form('sha1'),
     hash_target: str = Form('plaintext'),
     sign: bool = Form(False)
 ):
@@ -193,6 +198,8 @@ async def file_encrypt_authenticated(
         data = await file.read()
         name = _safe_download_name(file.filename or 'file')
         enc = encryption.lower().strip()
+        if hash_target not in ('plaintext', 'ciphertext'):
+            raise ValueError("hash_target must be 'plaintext' or 'ciphertext'.")
         hash_name, digest = _file_hash_value(data if hash_target == 'plaintext' else b'', hash_algorithm)
 
         package = {
@@ -220,7 +227,10 @@ async def file_encrypt_authenticated(
                 package.update({'hash_algorithm': hash_name, 'hash': digest,
                                 'integrity': {'algorithm': hash_name, 'value': digest, 'target': 'ciphertext'}})
         elif enc == 'hybrid':
-            hybrid = file_encryption.hybrid_encrypt_file(data, original_filename=name, rsa_public_key_pem=(key or None))
+            hybrid = file_encryption.hybrid_encrypt_file(
+                data, original_filename=name,
+                rsa_public_key_pem=(key or None), hash_algorithm=hash_algorithm,
+            )
             bundle = hybrid['bundle']
             private_pem = hybrid.get('generated_private_key_pem')
             package.update({
@@ -288,17 +298,27 @@ async def file_decrypt_authenticated(
             key_bytes = bytes.fromhex(str(key or ''))
             if len(key_bytes) != 8:
                 raise ValueError('DES key must be exactly 8 bytes (16 hex chars).')
-            data = ext.des_decrypt(package['ciphertext'], key_bytes, package.get('des_mode', 'CBC'))
+            data = ext.des_decrypt(
+                package['ciphertext'], key_bytes, package.get('des_mode', 'CBC'),
+                iv_hex=package.get('iv'),
+            )
         elif enc == 'hybrid':
             if not private_key_pem:
                 raise ValueError('private_key_pem is required for hybrid decryption.')
-            result = file_encryption.hybrid_decrypt_file(package, private_key_pem=private_key_pem)
+            result = file_encryption.hybrid_decrypt_file(
+                package, private_key_pem=private_key_pem, verify_integrity=False
+            )
             data = result['data']
         else:
             raise ValueError('Unsupported encryption mode in package.')
 
         target_data = data if hash_target == 'plaintext' else bytes.fromhex(package['ciphertext'])
-        _, actual = _file_hash_value(target_data, package.get('hash_algorithm', 'sha256'))
+        stored_algorithm = package.get('hash_algorithm') or package.get('integrity', {}).get('algorithm')
+        if not stored_algorithm and 'sha256' in package:
+            stored_algorithm = 'sha256'
+        if not stored_algorithm:
+            raise ValueError('Encrypted package is missing its integrity algorithm.')
+        _, actual = file_encryption.hash_file_data(target_data, stored_algorithm, allow_legacy=True)
         if actual != package['hash']:
             raise ValueError('Integrity verification failed: hash mismatch.')
 
@@ -309,7 +329,7 @@ async def file_decrypt_authenticated(
             headers={
                 'Content-Disposition': f'attachment; filename="{name}"',
                 'X-Integrity-Verified': 'true',
-                'X-Hash-Algorithm': package.get('hash_algorithm', 'SHA-256')
+                'X-Hash-Algorithm': stored_algorithm.upper().replace('SHA1', 'SHA-1').replace('SHA256', 'SHA-256')
             }
         )
     except UnicodeDecodeError:

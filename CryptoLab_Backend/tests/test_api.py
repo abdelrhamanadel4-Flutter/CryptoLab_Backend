@@ -13,7 +13,7 @@ def test_health_and_algorithm_catalog():
     response = client.get("/api/v1/algorithms")
     assert response.status_code == 200
     assert set(response.json()["simulation"]) == {
-        "MD5", "S-DES", "DES", "AES", "RSA", "Diffie-Hellman", "SHA-1", "SHA-256", "DSS"
+        "MD5", "S-DES", "Vigenere", "DES", "RSA", "Diffie-Hellman", "SHA-1", "DSS"
     }
 
 

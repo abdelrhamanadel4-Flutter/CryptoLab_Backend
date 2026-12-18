@@ -1,17 +1,10 @@
-"""Extended educational algorithms for CryptoLab. DES is implemented in app.algorithms.des; AES uses PyCryptodome."""
-import hashlib, json, secrets
-from app.algorithms import aes as aes_algorithm
+"""Extended educational algorithms and pipeline execution for CryptoLab."""
+import json, secrets
 from app.algorithms import des as des_algorithm
 from app.simulation.pipeline_trace import PipelineTrace
 
 def des_round_keys(key: bytes):
     return des_algorithm.round_keys(key)
-
-def _pad(data, block):
-    return aes_algorithm._pad(data, block)
-
-def _unpad(data, block):
-    return aes_algorithm._unpad(data, block)
 
 def des_encrypt(data: bytes, key: bytes, mode='CBC', iv=None):
     return des_algorithm.encrypt(data, key, mode, iv=iv)
@@ -20,27 +13,16 @@ def des_encrypt(data: bytes, key: bytes, mode='CBC', iv=None):
 def des_decrypt(ciphertext_hex, key: bytes, mode='CBC', iv_hex=None):
     return des_algorithm.decrypt(ciphertext_hex, key, mode, iv_hex=iv_hex)
 
-def aes_encrypt(data: bytes, key: bytes, iv=None):
-    return aes_algorithm.encrypt(data, key, iv=iv)
-
-def aes_decrypt(ciphertext_hex, key: bytes, iv_hex=None):
-    return aes_algorithm.decrypt(ciphertext_hex, key, iv_hex=iv_hex)
-
-def sha256(data: bytes):
-    """Compatibility wrapper around the educational shared SHA-256."""
-    from app.algorithms.hashes import sha256 as sha256_educational
-    return sha256_educational(data)
-
 # -------------------- Pipeline Engine --------------------
 
 PIPELINE_ALGORITHMS = {
-    "SDES", "DES", "AES", "MD5", "SHA1", "SHA256",
+    "SDES", "DES", "VIGENERE", "MD5", "SHA1",
     "RSA", "DSS", "DIFFIEHELLMAN", "DH"
 }
 
 # Algorithms that produce/consume binary-friendly data in this pipeline.
-ENCRYPTION_ALGOS = {"SDES", "DES", "AES", "RSA"}
-HASH_ALGOS = {"MD5", "SHA1", "SHA256"}
+ENCRYPTION_ALGOS = {"SDES", "DES", "VIGENERE", "RSA"}
+HASH_ALGOS = {"MD5", "SHA1"}
 SIGN_ALGOS = {"DSS"}
 CONTEXT_ALGOS = {"DIFFIEHELLMAN", "DH"}
 
@@ -94,9 +76,9 @@ def _validate_pipeline_steps(steps: list):
                 op = "sign"
             elif algo in CONTEXT_ALGOS:
                 op = "generate"
-            elif algo in {"DES", "AES"}:
+            elif algo == "DES":
                 op = "encrypt"
-            elif algo == "SDES":
+            elif algo in {"SDES", "VIGENERE"}:
                 op = "encrypt"
             elif algo == "RSA":
                 op = "encrypt"
@@ -104,7 +86,7 @@ def _validate_pipeline_steps(steps: list):
 
         if algo in HASH_ALGOS and op not in ("hash",):
             raise ValueError(f"Step {i} ({algo}): hash algorithms only support operation 'hash'.")
-        if algo in {"DES", "AES", "SDES", "RSA"} and op not in ("encrypt", "decrypt"):
+        if algo in {"DES", "SDES", "VIGENERE", "RSA"} and op not in ("encrypt", "decrypt"):
             raise ValueError(f"Step {i} ({algo}): operation must be 'encrypt' or 'decrypt'.")
         if algo == "DSS" and op not in ("sign", "verify"):
             raise ValueError(f"Step {i} ({algo}): operation must be 'sign' or 'verify'.")
@@ -122,17 +104,13 @@ def _validate_pipeline_steps(steps: list):
             mode = str(step.get("mode", "CBC")).upper()
             if mode not in ("CBC", "ECB"):
                 raise ValueError(f"Step {i} (DES): mode must be CBC or ECB.")
-        if algo == "AES" and op in ("encrypt", "decrypt"):
-            key = step.get("key")
-            if not key:
-                raise ValueError(f"Step {i} (AES): 'key' is required.")
-            key_bytes = bytes.fromhex(str(key))
-            if len(key_bytes) not in (16, 24, 32):
-                raise ValueError(f"Step {i} (AES): key must be 16, 24, or 32 bytes.")
         if algo == "SDES":
             key = step.get("key", "")
             if not isinstance(key, str) or len(key) != 10 or any(c not in "01" for c in key):
                 raise ValueError(f"Step {i} (S-DES): key must be exactly 10 binary digits.")
+        if algo == "VIGENERE":
+            from app.algorithms.vigenere import validate_key
+            validate_key(step.get("key", ""))
         if algo == "RSA":
             if op == "encrypt":
                 if not step.get("public_key") and not (step.get("p") and step.get("q") and step.get("e")):
@@ -154,12 +132,12 @@ def _validate_pipeline_steps(steps: list):
 def run_pipeline(data, steps: list):
     """Execute a sequence of cryptographic steps.
 
-    Supported algorithms: SDES, DES, AES, MD5, SHA-1, SHA-256, RSA (encrypt/decrypt),
+    Supported algorithms: SDES, DES, Vigenere, MD5, SHA-1, RSA (encrypt/decrypt),
     DSS (sign/verify). Diffie-Hellman is supported as a key-generation/context step.
 
     Notes:
     - Hash steps output hex digests (text). That digest becomes the next step input.
-    - DES/AES encrypt output ciphertext hex bytes; decrypt expects hex ciphertext input.
+    - DES encrypt output ciphertext hex bytes; decrypt expects hex ciphertext input.
     - S-DES operates on UTF-8 bytes and outputs ciphertext bits; decrypt expects bit string.
     - RSA here is educational integer RSA for small numeric/text demo values.
     - DSS signs the current data (as UTF-8 text/hex string) and returns signature metadata.
@@ -187,13 +165,7 @@ def run_pipeline(data, steps: list):
         metadata = {"operation": op}
 
         try:
-            if algo == "SHA256":
-                digest = sha256(current_bytes)
-                current_bytes = digest.encode("utf-8")
-                output_display = digest
-                metadata.update({"hash_length": 64})
-
-            elif algo == "MD5":
+            if algo == "MD5":
                 from app.algorithms.hashes import md5 as md5_educational
                 digest = md5_educational(current_bytes)
                 current_bytes = digest.encode("utf-8")
@@ -228,24 +200,6 @@ def run_pipeline(data, steps: list):
                     output_display = _bytes_preview(plain)
                     metadata.update({"mode": mode, "output_bytes": len(plain)})
 
-            elif algo == "AES":
-                key = bytes.fromhex(str(step["key"]))
-                if op == "encrypt":
-                    result = aes_encrypt(current_bytes, key)
-                    current_bytes = bytes.fromhex(result["ciphertext"])
-                    output_display = result["ciphertext"]
-                    metadata.update({"iv": result.get("iv"), "key_size": len(key) * 8, "ciphertext_hex": result["ciphertext"]})
-                else:
-                    try:
-                        ciphertext_hex = current_bytes.decode("utf-8").strip()
-                        bytes.fromhex(ciphertext_hex)
-                    except Exception:
-                        ciphertext_hex = current_bytes.hex()
-                    plain = aes_decrypt(ciphertext_hex, key)
-                    current_bytes = plain
-                    output_display = _bytes_preview(plain)
-                    metadata.update({"key_size": len(key) * 8, "output_bytes": len(plain)})
-
             elif algo == "SDES":
                 key = step["key"]
                 if op == "encrypt":
@@ -265,6 +219,14 @@ def run_pipeline(data, steps: list):
                     current_bytes = plain.encode("utf-8")
                     output_display = plain
                     metadata.update({"original_length": int(original_length)})
+
+            elif algo == "VIGENERE":
+                from app.algorithms.vigenere import crypt as vigenere_crypt
+                current_bytes = vigenere_crypt(
+                    current_bytes, step["key"], decrypt=(op == "decrypt")
+                )
+                output_display = _bytes_preview(current_bytes)
+                metadata.update({"key_length": len(step["key"])})
 
             elif algo == "RSA":
                 if op == "encrypt":

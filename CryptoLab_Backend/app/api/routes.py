@@ -13,8 +13,9 @@ from app.schemas.crypto import (
 )
 from app.services import algorithms
 from app.services import extended_algorithms as ext
-from app.algorithms.hashes import sha1, sha256
-from app.simulation import aes_simulation, des_simulation, dss_simulation, md5_simulation, sdes_simulation, sha1_simulation, sha256_simulation
+from app.algorithms.hashes import sha1
+from app.algorithms import vigenere
+from app.simulation import des_simulation, dss_simulation, md5_simulation, sdes_simulation, sha1_simulation, vigenere_simulation
 
 router = APIRouter()
 
@@ -82,11 +83,11 @@ def health():
     tags=["Algorithms"],
     responses={200: {"content": {"application/json": {
         "example": {
-            "hashing": ["MD5"],
-            "encryption": ["S-DES (single 8-bit block)", "RSA (educational integer)"],
-            "text_encryption": ["S-DES (UTF-8, no padding, hexadecimal ciphertext)"],
+            "hashing": ["MD5", "SHA-1"],
+            "encryption": ["S-DES (single 8-bit block)", "Vigenere", "RSA (educational integer)", "DES (ECB/CBC)"],
+            "text_encryption": ["S-DES (UTF-8, no padding, hexadecimal ciphertext)", "Vigenere"],
             "key_generation": ["RSA", "DSS (ECDSA)"],
-            "simulation": ["MD5", "S-DES", "RSA", "Diffie-Hellman"],
+            "simulation": ["MD5", "S-DES", "Vigenere", "DES", "RSA", "Diffie-Hellman", "SHA-1", "DSS"],
             "key_exchange": ["Diffie-Hellman"],
             "notes": [
                 "MD5 is a one-way hash, not encryption.",
@@ -98,15 +99,15 @@ def health():
 )
 def list_algorithms():
     return {
-        "hashing": ["MD5", "SHA-1", "SHA-256"],
-        "encryption": ["S-DES (single 8-bit block)", "RSA (educational integer)", "DES (ECB/CBC)", "AES-CBC"],
-        "text_encryption": ["S-DES (UTF-8, no padding, hexadecimal ciphertext)"],
+        "hashing": ["MD5", "SHA-1"],
+        "encryption": ["S-DES (single 8-bit block)", "Vigenere", "RSA (educational integer)", "DES (ECB/CBC)"],
+        "text_encryption": ["S-DES (UTF-8, no padding, hexadecimal ciphertext)", "Vigenere"],
         "key_generation": ["RSA"],
-        "simulation": ["MD5", "S-DES", "DES", "AES", "RSA", "Diffie-Hellman", "SHA-1", "SHA-256", "DSS"],
+        "simulation": ["MD5", "S-DES", "Vigenere", "DES", "RSA", "Diffie-Hellman", "SHA-1", "DSS"],
         "key_exchange": ["Diffie-Hellman"],
         "signing": ["DSS (ECDSA, NIST192p)"],
-        "pipeline": ["S-DES", "DES", "AES", "MD5", "SHA-1", "SHA-256", "RSA", "DSS", "Diffie-Hellman (context)"],
-        "file_operations": ["DES file encrypt/decrypt", "Hybrid RSA+DES file encrypt/decrypt", "Encrypt+Hash/Sign file mode", "MD5/SHA-1/SHA-256 file hashing", "SHA-256 integrity verification"],
+        "pipeline": ["S-DES", "Vigenere", "DES", "MD5", "SHA-1", "RSA", "DSS", "Diffie-Hellman (context)"],
+        "file_operations": ["DES file encrypt/decrypt", "Hybrid RSA+DES file encrypt/decrypt", "Encrypt+Hash/Sign file mode", "MD5/SHA-1 file hashing and integrity verification"],
         "notes": [
             "MD5 is a one-way hash, not encryption.",
             "S-DES and educational RSA are not suitable for protecting real data.",
@@ -122,18 +123,20 @@ def list_algorithms():
     "/api/v1/hash",
     response_model=HashResponse,
     tags=["Hashing"],
-    summary="Calculate an MD5 digest",
-    description="MD5 is a one-way hash, not encryption. It is not suitable for password storage or security-sensitive integrity checks.",
+    summary="Calculate an MD5 or SHA-1 digest",
+    description="MD5 and SHA-1 are one-way hashes, not encryption. They are included for educational file-integrity demonstrations.",
 )
 def create_hash(request: HashRequest):
-    if request.algorithm.lower() != "md5":
-        _error("Supported hash algorithm: MD5")
+    algorithm = request.algorithm.lower().replace("-", "")
+    if algorithm not in ("md5", "sha1"):
+        _error("Supported hash algorithms: MD5, SHA-1")
     _utf8_bytes(request.message)
+    digest = algorithms.md5(request.message) if algorithm == "md5" else sha1(request.message)
     return {
-        "algorithm": "MD5",
+        "algorithm": "MD5" if algorithm == "md5" else "SHA-1",
         "input": request.message,
-        "hash": algorithms.md5(request.message),
-        "hash_length": 32,
+        "hash": digest,
+        "hash_length": len(digest),
     }
 
 
@@ -141,6 +144,9 @@ def create_hash(request: HashRequest):
 def encrypt(request: EncryptRequest):
     try:
         algorithm = request.algorithm.lower().replace("-", "")
+        if algorithm == "vigenere":
+            result = vigenere.crypt(request.message.encode("utf-8"), request.key).decode("utf-8")
+            return {"algorithm": "Vigenere", "result": result}
         if algorithm == "sdes":
             result = algorithms.sdes_encrypt(request.message, request.key)
             return {"algorithm": "S-DES", "result": result}
@@ -157,7 +163,7 @@ def encrypt(request: EncryptRequest):
                 "result": str(algorithms.rsa_encrypt_number(message, public_key)),
                 "public_key": public_key
             }
-        _error("Supported encryption algorithms: S-DES, RSA")
+        _error("Supported encryption algorithms: S-DES, Vigenere, RSA")
     except (ValueError, TypeError) as exc:
         _error(str(exc))
 
@@ -166,6 +172,9 @@ def encrypt(request: EncryptRequest):
 def decrypt(request: DecryptRequest):
     try:
         algorithm = request.algorithm.lower().replace("-", "")
+        if algorithm == "vigenere":
+            result = vigenere.crypt(request.message.encode("utf-8"), request.key, decrypt=True).decode("utf-8")
+            return {"algorithm": "Vigenere", "result": result}
         if algorithm == "sdes":
             result = algorithms.sdes_decrypt(request.message, request.key)
             return {"algorithm": "S-DES", "result": result}
@@ -182,7 +191,7 @@ def decrypt(request: DecryptRequest):
                 "result": str(algorithms.rsa_decrypt_number(cipher, private_key)),
                 "private_key": private_key
             }
-        _error("Supported decryption algorithms: S-DES, RSA")
+        _error("Supported decryption algorithms: S-DES, Vigenere, RSA")
     except (ValueError, TypeError) as exc:
         _error(str(exc))
 
@@ -298,7 +307,7 @@ def rsa_pem_keypair():
     tags=["Simulation"],
     summary="Simulate a supported cryptographic algorithm",
     description=(
-        "Supports MD5, S-DES, DES, AES, RSA, Diffie-Hellman, SHA-1, SHA-256, and DSS/DSA. "
+        "Supports MD5, S-DES, Vigenere, DES, RSA, Diffie-Hellman, SHA-1, and DSS/DSA. "
         "Returns ordered, algorithm-specific steps (title/explanation/input/output) and a final result. "
         "Legacy Diffie-Hellman requests (no algorithm field) are supported."
     ),
@@ -379,15 +388,6 @@ def simulate(request: SimulationRequest):
             _error(str(exc))
         return {"algorithm": "des", **trace}
 
-    if algorithm == "aes":
-        if request.message is None:
-            _error("message is required for AES simulation.")
-        try:
-            trace = aes_simulation.aes_simulation(request.message, request.key, request.iv)
-        except ValueError as exc:
-            _error(str(exc))
-        return {"algorithm": "aes", **trace}
-
     if algorithm in ("sha-1", "sha1"):
         if request.message is None:
             _error("message is required for SHA-1 simulation.")
@@ -395,11 +395,6 @@ def simulate(request: SimulationRequest):
             "algorithm": "sha-1",
             **sha1_simulation.sha1_simulation(request.message),
         }
-
-    if algorithm in ("sha-256", "sha256"):
-        if request.message is None:
-            _error("message is required for SHA-256 simulation.")
-        return {"algorithm": "sha-256", **sha256_simulation.sha256_simulation(request.message)}
 
     if algorithm in ("dss", "dsa"):
         if request.message is None:
@@ -409,7 +404,21 @@ def simulate(request: SimulationRequest):
             **dss_simulation.dss_simulation(request.message),
         }
 
-    _error("Supported simulation algorithms: MD5, S-DES, DES, AES, RSA, Diffie-Hellman, SHA-1, SHA-256, DSS/DSA.")
+    if algorithm in ("vigenere", "vigener"):
+        if request.message is None:
+            _error("message is required for Vigenere simulation.")
+        if request.key is None:
+            _error("key is required for Vigenere simulation.")
+        try:
+            decrypting = str(request.mode or "").lower() in ("decrypt", "decryption")
+            trace = vigenere_simulation.vigenere_simulation(
+                request.message, request.key, decrypt=decrypting
+            )
+        except (ValueError, TypeError) as exc:
+            _error(str(exc))
+        return {"algorithm": "vigenere", **trace}
+
+    _error("Supported simulation algorithms: MD5, S-DES, Vigenere, DES, RSA, Diffie-Hellman, SHA-1, DSS/DSA.")
 
 # -------------------- Extended algorithms API --------------------
 from app.services import extended_algorithms as ext
@@ -418,12 +427,12 @@ import json
 @router.get('/api/v1/extended/algorithms', tags=['Algorithms'])
 def extended_algorithms():
     return {
-        'encryption': ['S-DES', 'DES-ECB', 'DES-CBC', 'AES-CBC', 'RSA (educational)'],
-        'hashing': ['MD5', 'SHA-1', 'SHA-256'],
+        'encryption': ['S-DES', 'DES-ECB', 'DES-CBC', 'Vigenere', 'RSA (educational)'],
+        'hashing': ['MD5', 'SHA-1'],
         'signing': ['DSS (educational)'],
         'key_exchange': ['Diffie-Hellman'],
-        'pipeline': ['S-DES', 'DES', 'AES', 'MD5', 'SHA-1', 'SHA-256', 'RSA', 'DSS', 'Diffie-Hellman (context step)'],
-        'files': ['DES file encryption/decryption', 'RSA+DES hybrid file encryption/decryption', 'Encrypt+Hash/Sign file mode', 'MD5/SHA-1/SHA-256 file hashing', 'SHA-256 integrity verification'],
+        'pipeline': ['S-DES', 'DES', 'Vigenere', 'MD5', 'SHA-1', 'RSA', 'DSS', 'Diffie-Hellman (context step)'],
+        'files': ['DES file encryption/decryption', 'RSA+DES hybrid file encryption/decryption', 'Encrypt+Hash/Sign file mode', 'MD5/SHA-1 file hashing and integrity verification'],
         'notes': {
             'diffie_hellman': 'Key exchange/context step only; not a data encryption transform.',
             'rsa': 'Educational small-key RSA. Do not use for real data.',
@@ -483,48 +492,38 @@ def des_round_keys_api(request: dict):
     except (KeyError, ValueError, TypeError) as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-@router.post('/api/v1/aes/encrypt', tags=['AES'])
-def aes_encrypt_api(request: dict):
+@router.post('/api/v1/vigenere/encrypt', tags=['Vigenere'])
+def vigenere_encrypt_api(request: dict):
     try:
-        result = ext.aes_encrypt(str(request.get('message', request.get('plaintext', ''))).encode(), bytes.fromhex(str(request.get('key', ''))))
-        return {'algorithm': 'AES', 'result': result}
-    except (KeyError, ValueError, TypeError) as e:
+        message = str(request.get('message', request.get('plaintext', '')))
+        key = request.get('key', '')
+        result = vigenere.crypt(message.encode('utf-8'), key).decode('utf-8')
+        return {'algorithm': 'Vigenere', 'result': result}
+    except (ValueError, TypeError) as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-@router.post('/api/v1/aes/decrypt', tags=['AES'])
-def aes_decrypt_api(request: dict):
-    try:
-        ciphertext = request.get('ciphertext')
-        if isinstance(ciphertext, dict):
-            request = {**ciphertext, **request}
-            ciphertext = request.get('ciphertext')
-        if ciphertext is None and isinstance(request.get('result'), dict):
-            nested = request['result']
-            ciphertext = nested.get('ciphertext')
-            request = {**nested, **request}
-        plain = ext.aes_decrypt(ciphertext, bytes.fromhex(str(request.get('key', ''))), iv_hex=request.get('iv'))
-        return {'algorithm': 'AES', 'result': plain.decode('utf-8'), 'mode': 'CBC'}
-    except UnicodeDecodeError:
-        raise HTTPException(status_code=400, detail='Decryption produced invalid UTF-8 text. Wrong key/IV or corrupted ciphertext.')
-    except (KeyError, ValueError, TypeError) as e:
-        raise HTTPException(status_code=400, detail=str(e))
 
-@router.post('/api/v1/hash/sha256', tags=['Hashing'])
-def sha256_api(request: dict):
-    value=request.get('message','').encode('utf-8')
-    return {'algorithm':'SHA-256','hash':sha256(value),'hash_length':64}
+@router.post('/api/v1/vigenere/decrypt', tags=['Vigenere'])
+def vigenere_decrypt_api(request: dict):
+    try:
+        message = str(request.get('ciphertext', request.get('message', '')))
+        key = request.get('key', '')
+        result = vigenere.crypt(message.encode('utf-8'), key, decrypt=True).decode('utf-8')
+        return {'algorithm': 'Vigenere', 'result': result}
+    except (ValueError, TypeError) as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 @router.post('/api/v1/pipeline/run', tags=['Pipeline'])
 def pipeline_api(request: dict):
     """
     Run a sequence of cryptographic steps.
 
-    Supported algorithms: SDES, DES, AES, MD5, SHA-1, SHA-256, RSA, DSS, Diffie-Hellman (context step).
+    Supported algorithms: SDES, DES, Vigenere, MD5, SHA-1, RSA, DSS, Diffie-Hellman (context step).
     Each step: {"algorithm": "...", "operation": "encrypt|decrypt|hash|sign|verify|generate", ...metadata}
 
     Valid combinations examples:
     - DES encrypt -> SHA-1 hash (ciphertext bytes hashed)
-    - AES encrypt -> SHA-256 hash
+    - Vigenere encrypt -> Vigenere decrypt
     - SDES encrypt -> SDES decrypt (needs original_length in context/step)
     - RSA encrypt -> RSA decrypt (educational integer RSA)
     - DSS sign / DSS verify

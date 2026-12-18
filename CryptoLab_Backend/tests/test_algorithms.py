@@ -57,8 +57,10 @@ def test_algorithm_traces_match_computed_outputs():
     assert simulation["result"] == md5("abc")
     assert any(step["title"] == "Block 1, round 4" for step in simulation["steps"])
 
-    sdes_trace = sdes_simulation(chr(int("10100010", 2)), "1010000010")
-    expected_ciphertext = bytes([int(sdes_encrypt("10100010", "1010000010"), 2)]).hex()
+    sdes_trace = sdes_simulation("A", "1010000010")
+    expected_ciphertext = bytes([
+        int(sdes_encrypt(format(ord("A"), "08b"), "1010000010"), 2)
+    ]).hex()
     assert sdes_trace["result"] == expected_ciphertext
     assert sdes_trace["steps"][-1]["output"] == expected_ciphertext
 
